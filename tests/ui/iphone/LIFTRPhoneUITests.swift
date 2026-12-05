@@ -2,10 +2,14 @@ import XCTest
 
 @MainActor
 final class LIFTRPhoneUITests: XCTestCase {
-  private let fixtureID = "88888888-8888-4888-8888-888888888888"
-  private func launch(reset: Bool = true, fixture: String = "set", extra: [String: String] = [:])
-    -> XCUIApplication
-  {
+  private let sessionID = "22222222-2222-4222-8222-222222222222"
+  private let legacySessionID = "11111111-1111-4111-8111-111111111111"
+  private let firstSetID = "BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB"
+  private let proposalID = "DDDDDDDD-DDDD-4DDD-8DDD-DDDDDDDDDDDD"
+
+  private func launch(
+    reset: Bool = true, fixture: String = "session", extra: [String: String] = [:]
+  ) -> XCUIApplication {
     continueAfterFailure = false
     let app = XCUIApplication()
     app.launchArguments = ["--liftr-ui-testing"]
@@ -16,14 +20,19 @@ final class LIFTRPhoneUITests: XCTestCase {
     app.launch()
     return app
   }
-  private func openFixture(_ app: XCUIApplication) {
-    let row = app.buttons["recording.row." + fixtureID]
-    XCTAssertTrue(row.waitForExistence(timeout: 10), app.debugDescription)
+  private func openSession(_ app: XCUIApplication, id: String? = nil, ready: Bool = true) {
+    let row = app.buttons["session.row." + (id ?? sessionID)]
+    XCTAssertTrue(row.waitForExistence(timeout: 12), app.debugDescription)
     row.tap()
-    XCTAssertTrue(app.staticTexts["Motion preview"].waitForExistence(timeout: 5))
+    XCTAssertTrue(
+      app.staticTexts["session.title"].waitForExistence(timeout: 5), app.debugDescription)
+    if ready {
+      XCTAssertTrue(
+        app.staticTexts["Your labels"].waitForExistence(timeout: 10), app.debugDescription)
+    }
   }
   private func reveal(_ element: XCUIElement, app: XCUIApplication) {
-    for _ in 0..<7 {
+    for _ in 0..<12 {
       if element.isHittable { return }
       app.swipeUp()
     }
@@ -37,121 +46,233 @@ final class LIFTRPhoneUITests: XCTestCase {
   }
   private func replace(_ field: XCUIElement, with text: String) {
     field.tap()
-    let existing = field.value as? String ?? ""
-    field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: existing.count))
+    let old = field.value as? String ?? ""
+    field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
     field.typeText(text)
   }
-  func testReviewPersistsAndExportsActualReviewedFile() {
+  private func export(_ app: XCUIApplication) {
+    let button = app.buttons["session.export"]
+    reveal(button, app: app)
+    button.tap()
+    XCTAssertTrue(
+      app.otherElements["ActivityListView"].waitForExistence(timeout: 10), app.debugDescription)
+  }
+
+  func testRenameReviewRelaunchAndExportSessionZIP() {
     var app = launch()
-    openFixture(app)
-    capture("Synthetic recording detail", app: app)
-    let samples = app.descendants(matching: .any).matching(identifier: "quality.samples").firstMatch
-    reveal(samples, app: app)
-    XCTAssertEqual(samples.value as? String, "101")
-    capture("Synthetic recording quality", app: app)
-    let review = app.buttons["recording.review"]
-    reveal(review, app: app)
-    review.tap()
+    openSession(app)
+    capture("Synthetic session detail", app: app)
+    app.buttons["session.rename"].tap()
+    let name = "Upper body — synthetic session with a longer name to check wrapping"
+    replace(app.textFields["session.rename.field"], with: name)
+    app.buttons["session.rename.save"].tap()
+    XCTAssertTrue(app.textFields["session.rename.field"].waitForNonExistence(timeout: 5))
+    XCTAssertTrue(app.staticTexts[name].exists)
+    let edit = app.buttons["set.edit." + firstSetID]
+    reveal(edit, app: app)
+    edit.tap()
     app.buttons["review.exercise"].tap()
-    app.buttons["Dumbbell Bicep Curl"].tap()
+    app.buttons["Seated Row"].tap()
+    replace(app.textFields["review.equipment"], with: "Synthetic supported-arm variant")
     replace(app.textFields["review.reps"], with: "12")
     replace(app.textFields["review.weight"], with: "17.5")
     app.buttons["review.save"].tap()
-    XCTAssertTrue(app.buttons["review.save"].waitForNonExistence(timeout: 5))
-    capture("Saved synthetic review", app: app)
+    XCTAssertTrue(app.buttons["review.save"].waitForNonExistence(timeout: 5), app.debugDescription)
+    XCTAssertTrue(app.staticTexts["12 reps · 17.5 kg"].firstMatch.exists)
+    capture("Human correction is separate from app proposal", app: app)
     app.terminate()
     app = launch(reset: false)
-    openFixture(app)
-    XCTAssertTrue(app.staticTexts["Dumbbell Bicep Curl"].firstMatch.exists)
-    XCTAssertTrue(app.staticTexts["12"].firstMatch.exists)
-    let export = app.buttons["recording.export"]
-    reveal(export, app: app)
-    export.tap()
-    XCTAssertTrue(
-      app.otherElements["ActivityListView"].waitForExistence(timeout: 5), app.debugDescription)
-  }
-  func testDeleteCancellationKeepsRecordingThenDeleteRemovesIt() {
-    let app = launch()
-    openFixture(app)
-    let delete = app.buttons["recording.delete"]
-    reveal(delete, app: app)
-    delete.tap()
-    XCTAssertTrue(app.sheets.firstMatch.waitForExistence(timeout: 3))
-    app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.85)).tap()
-    XCTAssertTrue(app.buttons["recording.delete"].exists)
-    delete.tap()
-    app.buttons["recording.confirmDelete"].firstMatch.tap()
-    XCTAssertTrue(
-      app.staticTexts["Ready for your first set"].waitForExistence(timeout: 5), app.debugDescription
-    )
-  }
-  func testCorruptRecordingDoesNotHideHealthyRecording() {
-    let app = launch(fixture: "corrupt")
-    XCTAssertTrue(app.buttons["recording.row." + fixtureID].waitForExistence(timeout: 10))
-    XCTAssertTrue(
-      app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "need recovery"))
-        .firstMatch.exists, app.debugDescription)
-  }
-  func testExportStorageFailurePreservesOriginalRecording() {
-    let app = launch(extra: ["LIFTR_UI_TEST_EXPORT_FAILURE": "1"])
-    openFixture(app)
-    let export = app.buttons["recording.export"]
-    reveal(export, app: app)
-    export.tap()
-    XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 5), app.debugDescription)
-    app.alerts.buttons["OK"].tap()
-    XCTAssertTrue(app.buttons["recording.delete"].exists)
+    openSession(app)
+    XCTAssertTrue(app.staticTexts[name].exists)
+    XCTAssertTrue(app.staticTexts["Seated Row"].firstMatch.exists)
+    XCTAssertTrue(app.staticTexts["Synthetic supported-arm variant"].exists)
+    export(app)
+    capture("Actual synthetic session ZIP share sheet", app: app)
   }
 
-  func testReviewedExportCacheIsDeletedWithLocalRecording() {
-    let app = launch()
-    openFixture(app)
-    let review = app.buttons["recording.review"]
-    reveal(review, app: app)
-    review.tap()
-    replace(app.textFields["review.reps"], with: "12")
+  func testUnknownRepsAndClearedWeightPersistWithReviewHistory() {
+    var app = launch()
+    openSession(app)
+    let edit = app.buttons["set.edit." + firstSetID]
+    reveal(edit, app: app)
+    edit.tap()
+    app.switches["review.repsKnown"].tap()
+    replace(app.textFields["review.weight"], with: "")
     app.buttons["review.save"].tap()
     XCTAssertTrue(app.buttons["review.save"].waitForNonExistence(timeout: 5))
-    let export = app.buttons["recording.export"]
-    reveal(export, app: app)
-    export.tap()
-    XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 5))
-    app.buttons["header.closeButton"].tap()
-    let delete = app.buttons["recording.delete"]
-    reveal(delete, app: app)
-    delete.tap()
-    app.buttons["recording.confirmDelete"].firstMatch.tap()
-    XCTAssertTrue(app.staticTexts["Ready for your first set"].waitForExistence(timeout: 5))
-    capture("Reviewed export deleted locally", app: app)
-  }
-  func testReviewCleanupFailureReportsPartialSuccessWithoutStaleRow() {
-    let app = launch(extra: ["LIFTR_UI_TEST_REVIEW_FAILURE": "1"])
-    if app.alerts.firstMatch.waitForExistence(timeout: 3) { app.alerts.buttons["OK"].tap() }
-    openFixture(app)
-    let delete = app.buttons["recording.delete"]
-    reveal(delete, app: app)
-    delete.tap()
-    app.buttons["recording.confirmDelete"].firstMatch.tap()
-    XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 5))
-    app.alerts.buttons["OK"].tap()
-    XCTAssertTrue(
-      app.staticTexts["Ready for your first set"].waitForExistence(timeout: 5), app.debugDescription
-    )
+    XCTAssertTrue(app.staticTexts["Reps unknown"].firstMatch.exists)
+    let history = app.buttons["set.history." + firstSetID]
+    reveal(history, app: app)
+    history.tap()
+    XCTAssertTrue(app.staticTexts["Original label"].exists)
+    XCTAssertTrue(app.staticTexts["5 reps · 10 kg"].exists)
+    capture("Unknown count preserves original review history", app: app)
+    app.terminate()
+    app = launch(reset: false)
+    openSession(app)
+    XCTAssertTrue(app.staticTexts["Reps unknown"].firstMatch.exists)
+    export(app)
   }
 
-  func testExistingLegacyReviewMigratesWithoutChangingLabelsOrRaw() {
-    var app = launch(reset: false, fixture: "")
-    openFixture(app)
-    XCTAssertTrue(app.staticTexts["Dumbbell Bicep Curl"].firstMatch.exists)
+  func testDeleteCancelThenDeleteBlocksRawAndJournalRetries() {
+    var app = launch()
+    openSession(app)
+    export(app)
+    app.buttons["header.closeButton"].tap()
+    let delete = app.buttons["session.delete"]
+    reveal(delete, app: app)
+    delete.tap()
+    let cancel = app.buttons["session.cancelDelete"].firstMatch
+    if cancel.waitForExistence(timeout: 2) {
+      cancel.tap()
+    } else {
+      app.buttons["Cancel"].firstMatch.tap()
+    }
+    XCTAssertTrue(app.buttons["session.delete"].exists)
+    delete.tap()
+    app.buttons["session.confirmDelete"].firstMatch.tap()
+    XCTAssertTrue(
+      app.otherElements["sessions.empty"].waitForExistence(timeout: 5)
+        || app.staticTexts["Ready for your first session"].waitForExistence(timeout: 5),
+      app.debugDescription)
     app.terminate()
-    app = launch(reset: false, fixture: "")
-    openFixture(app)
-    XCTAssertTrue(app.staticTexts["Dumbbell Bicep Curl"].firstMatch.exists)
-    XCTAssertTrue(app.staticTexts["12"].firstMatch.exists)
-    let export = app.buttons["recording.export"]
+    app = launch(reset: false, extra: ["LIFTR_UI_TEST_REIMPORT": "1"])
+    XCTAssertTrue(
+      app.staticTexts["Ready for your first session"].waitForExistence(timeout: 8),
+      app.debugDescription)
+    XCTAssertFalse(app.buttons["session.row." + sessionID].exists)
+    XCTAssertEqual(app.alerts.count, 0, app.debugDescription)
+    capture("Synthetic deleted session stays deleted after exact retries", app: app)
+  }
+
+  func testPendingJournalIsReadOnlyAndAutomaticallyBecomesReady() {
+    let app = launch(fixture: "pending", extra: ["LIFTR_UI_TEST_DELAYED_JOURNAL": "1"])
+    openSession(app, ready: false)
+    let waiting = app.descendants(matching: .any).matching(identifier: "session.waiting").firstMatch
+    XCTAssertTrue(waiting.waitForExistence(timeout: 3), app.debugDescription)
+    XCTAssertFalse(app.buttons["session.rename"].isEnabled)
+    let export = app.buttons["session.export"]
     reveal(export, app: app)
-    export.tap()
-    XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 5))
-    capture("Legacy SQLite migration retains corrected labels", app: app)
+    XCTAssertFalse(export.isEnabled)
+    capture("Synthetic raw received before session journal", app: app)
+    XCTAssertTrue(waiting.waitForNonExistence(timeout: 20), app.debugDescription)
+    XCTAssertTrue(app.buttons["session.rename"].isEnabled)
+    XCTAssertTrue(app.buttons["session.export"].isEnabled)
+    capture("Synthetic durable journal enables review without relaunch", app: app)
+  }
+
+  func testSuggestionConfirmationDoesNotCopyProposedCountIntoActualReps() {
+    let app = launch()
+    openSession(app)
+    let review = app.buttons["suggestion.review." + proposalID]
+    reveal(review, app: app)
+    XCTAssertTrue(app.staticTexts["Exercise follows your manual selection"].exists)
+    review.tap()
+    XCTAssertEqual(app.switches["review.repsKnown"].value as? String, "0")
+    XCTAssertFalse(app.textFields["review.reps"].exists)
+    capture("Suggested count remains separate from actual unknown count", app: app)
+    app.buttons["review.save"].tap()
+    XCTAssertTrue(app.buttons["review.save"].waitForNonExistence(timeout: 5))
+    for _ in 0..<5 { app.swipeDown() }
+    let confirmed = app.staticTexts[
+      "You confirmed this suggestion. Its start and end remain estimates."]
+    reveal(confirmed, app: app)
+    XCTAssertTrue(confirmed.exists)
+    XCTAssertFalse(app.buttons["suggestion.review." + proposalID].exists)
+    export(app)
+  }
+
+  func testRejectSuggestionKeepsOnlyTheTwoHumanMarkedSets() {
+    let app = launch()
+    openSession(app)
+    let reject = app.buttons["suggestion.reject." + proposalID]
+    reveal(reject, app: app)
+    reject.tap()
+    XCTAssertTrue(app.staticTexts["Not a set"].waitForExistence(timeout: 5), app.debugDescription)
+    XCTAssertFalse(app.buttons["suggestion.reject." + proposalID].exists)
+    for _ in 0..<5 { app.swipeDown() }
+    XCTAssertTrue(app.staticTexts["2 labelled sets"].exists)
+    capture("Rejected suggestion does not become a human set", app: app)
+  }
+
+  func testCancelledContinuedAndCoveredSuggestionsStayReadOnly() {
+    let app = launch(extra: ["LIFTR_UI_TEST_RESOLVED_PROPOSALS": "1"])
+    openSession(app)
+    let examples = [
+      ("99999999-9999-4999-8999-999999999999", "Covered by your saved label"),
+      ("EEEEEEEE-EEEE-4EEE-8EEE-EEEEEEEEEEEE", "Cancelled after movement resumed"),
+      ("FFFFFFFF-FFFF-4FFF-8FFF-FFFFFFFFFFFF", "Still exercising"),
+    ]
+    for (id, status) in examples {
+      let label = app.staticTexts[status]
+      reveal(label, app: app)
+      XCTAssertTrue(label.exists, app.debugDescription)
+      XCTAssertFalse(app.buttons["suggestion.review." + id].exists)
+      XCTAssertFalse(app.buttons["suggestion.reject." + id].exists)
+    }
+    let unresolved = app.buttons["suggestion.review." + proposalID]
+    reveal(unresolved, app: app)
+    XCTAssertTrue(unresolved.isEnabled)
+    capture(
+      "Lifecycle status preserves original suggestions without requesting stale review", app: app)
+    for _ in 0..<6 { app.swipeDown() }
+    XCTAssertTrue(app.staticTexts["2 labelled sets"].exists)
+  }
+
+  func testExportFailureRetainsSessionAndRetryAfterStorageRecoveryWorks() {
+    var app = launch(extra: ["LIFTR_UI_TEST_EXPORT_FAILURE": "1"])
+    openSession(app)
+    let exportButton = app.buttons["session.export"]
+    reveal(exportButton, app: app)
+    exportButton.tap()
+    let retry = app.buttons["session.export.retry"]
+    XCTAssertTrue(retry.waitForExistence(timeout: 5), app.debugDescription)
+    retry.tap()
+    XCTAssertTrue(retry.waitForExistence(timeout: 5))
+    XCTAssertTrue(app.buttons["session.delete"].exists)
+    capture("Synthetic export failure has an explicit retry", app: app)
+    app.terminate()
+    app = launch(reset: false, extra: ["LIFTR_UI_TEST_CLEAR_EXPORT_FAILURE": "1"])
+    openSession(app)
+    export(app)
+  }
+
+  func testSnapshotOnlyExerciseCanBeReviewedWithoutReplacingItsIdentity() {
+    let app = launch(extra: ["LIFTR_UI_TEST_SNAPSHOT_EXERCISE": "1"])
+    openSession(app)
+    XCTAssertTrue(app.staticTexts["Snapshot-only Press"].firstMatch.exists)
+    let edit = app.buttons["set.edit." + firstSetID]
+    reveal(edit, app: app)
+    edit.tap()
+    XCTAssertTrue(app.buttons["review.exercise"].label.contains("Snapshot-only Press"))
+    app.buttons["review.save"].tap()
+    XCTAssertTrue(app.buttons["review.save"].waitForNonExistence(timeout: 5))
+    XCTAssertTrue(app.staticTexts["Snapshot-only Press"].firstMatch.exists)
+    export(app)
+  }
+
+  func testLegacyJSONReviewMigratesAndExportsWithoutChangingTheOriginal() {
+    var app = launch(fixture: "legacy-review")
+    openSession(app, id: legacySessionID)
+    XCTAssertTrue(app.staticTexts["Dumbbell Bicep Curl"].firstMatch.exists)
+    XCTAssertTrue(app.staticTexts["12 reps · 17.5 kg"].exists)
+    app.terminate()
+    app = launch(reset: false, fixture: "legacy-review")
+    openSession(app, id: legacySessionID)
+    XCTAssertTrue(app.staticTexts["Dumbbell Bicep Curl"].firstMatch.exists)
+    export(app)
+    capture("Legacy raw and review migrate to session ZIP", app: app)
+  }
+
+  func testCorruptLegacyFileDoesNotHideTheHealthySession() {
+    let app = launch(fixture: "corrupt")
+    if app.alerts.firstMatch.waitForExistence(timeout: 2) { app.alerts.buttons["OK"].tap() }
+    XCTAssertTrue(
+      app.buttons["session.row." + legacySessionID].waitForExistence(timeout: 10),
+      app.debugDescription)
+    XCTAssertTrue(
+      app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "need recovery"))
+        .firstMatch.exists)
+    openSession(app, id: legacySessionID)
   }
 }
