@@ -138,8 +138,10 @@ final class RecordingController: ObservableObject {
     }
     phase = .preparing
     errorMessage = nil
+    var startedWorkout = false
     do {
       try await workout.start()
+      startedWorkout = true
       sessionID = UUID()
       lastConfirmedExercise = nil
       lastConfirmedAt = nil
@@ -214,7 +216,7 @@ final class RecordingController: ObservableObject {
       metadata = nil
       sessionRegistered = false
       isContinuousRecording = false
-      try? await workout.finish()
+      if startedWorkout { try? await workout.finish() }
       phase = .ready
       errorMessage =
         "Session could not start. Any draft remains on Watch. \(error.localizedDescription)"

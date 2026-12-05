@@ -24,6 +24,7 @@ final class WorkoutSessionController: NSObject, ObservableObject, HKWorkoutSessi
   private var recovering = false
 
   func start() async throws {
+    guard !recovering else { throw WorkoutError.recoveryPending }
     guard !isFinishing && !recoveredNeedsFinish else { throw WorkoutError.finishPending }
     guard !isActive else { return }
     #if DEBUG && targetEnvironment(simulator)
@@ -39,6 +40,10 @@ final class WorkoutSessionController: NSObject, ObservableObject, HKWorkoutSessi
     #endif
     guard HKHealthStore.isHealthDataAvailable() else { throw WorkoutError.unavailable }
     try await healthStore.requestAuthorization(toShare: [HKObjectType.workoutType()], read: [])
+    guard !recovering else { throw WorkoutError.recoveryPending }
+    guard !isFinishing, !recoveredNeedsFinish, session == nil, !isActive else {
+      throw WorkoutError.finishPending
+    }
     guard healthStore.authorizationStatus(for: HKObjectType.workoutType()) == .sharingAuthorized
     else { throw WorkoutError.denied }
     let configuration = HKWorkoutConfiguration()
@@ -155,7 +160,7 @@ final class WorkoutSessionController: NSObject, ObservableObject, HKWorkoutSessi
           }
         }
       }
-      guard let recovered else { return }
+      guard session == nil, let recovered else { return }
       session = recovered
       builder = recovered.associatedWorkoutBuilder()
       recovered.delegate = self
@@ -215,12 +220,14 @@ final class WorkoutSessionController: NSObject, ObservableObject, HKWorkoutSessi
   ) {}
 
   enum WorkoutError: LocalizedError {
-    case unavailable, denied, finishPending, stopTimedOut, saveFailed
+    case unavailable, denied, finishPending, recoveryPending, stopTimedOut, saveFailed
     var errorDescription: String? {
       switch self {
       case .unavailable: "HealthKit is unavailable on this device."
       case .denied: "Allow LIFTR to save workouts in Health permissions before recording."
       case .finishPending: "Finish the previous Health workout before starting another session."
+      case .recoveryPending:
+        "Checking for an interrupted Health workout. Wait a moment, then retry Start Session."
       case .stopTimedOut:
         "HealthKit has not stopped yet. Your motion is retained. Retry End Session."
       case .saveFailed:
