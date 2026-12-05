@@ -46,9 +46,15 @@ final class LIFTRPhoneUITests: XCTestCase {
   }
   private func replace(_ field: XCUIElement, with text: String) {
     field.tap()
-    let old = field.value as? String ?? ""
-    field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
-    field.typeText(text)
+    // A tap can place the caret in the middle of a long variant name. Select the full value.
+    field.typeKey("a", modifierFlags: .command)
+    field.typeText(XCUIKeyboardKey.delete.rawValue)
+    if !text.isEmpty {
+      field.typeText(text)
+      XCTAssertEqual(
+        field.value as? String, text,
+        "The test must enter the full value before checking persistence.")
+    }
   }
   private func export(_ app: XCUIApplication) {
     let button = app.buttons["session.export"]
