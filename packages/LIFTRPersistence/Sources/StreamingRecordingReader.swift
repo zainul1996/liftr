@@ -61,13 +61,25 @@ enum StreamingRecordingReader {
       metadata.sensorConfiguration.targetHz.isFinite,metadata.sensorConfiguration.targetHz>0,
       metadata.weightKG.map({$0.isFinite && $0>=0}) ?? true,
       metadata.actualReps.map({$0>=0}) ?? true else {throw ReadError.invalidMetadata}
+    guard !metadata.participantID.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+      !metadata.watchWrist.isEmpty,!metadata.watchModel.isEmpty,!metadata.watchOSVersion.isEmpty,
+      metadata.startedAt.timeIntervalSince1970.isFinite,
+      metadata.endedAt.map({$0>=metadata.startedAt}) ?? true else {throw ReadError.invalidMetadata}
+    var known=Set(ExerciseLibrary.all.map(\.id))
     if metadata.schemaVersion == 2 {
+      guard count>=2,let end=metadata.endedAt,end>=metadata.startedAt else {throw ReadError.invalidMetadata}
       guard let info=metadata.sessionInfo,!info.timeZoneIdentifier.isEmpty,
-        TimeZone(identifier:info.timeZoneIdentifier) != nil,!info.taxonomySnapshot.isEmpty else {throw ReadError.invalidMetadata}
+        TimeZone(identifier:info.timeZoneIdentifier) != nil,!info.taxonomySnapshot.isEmpty,
+        Set(info.taxonomySnapshot.map(\.id)).count==info.taxonomySnapshot.count,
+        info.startedMonotonicTimestamp.map({$0.isFinite && $0>=0}) ?? true,
+        info.endedMonotonicTimestamp.map({$0.isFinite && $0>=0}) ?? true,
+        info.detectorConfiguration?.values.allSatisfy(\.isFinite) ?? true else {throw ReadError.invalidMetadata}
+      known.formUnion(info.taxonomySnapshot.map(\.id))
     }
+    if let id=metadata.exerciseID,!known.contains(id) {throw ReadError.invalidMetadata}
     var ids=Set<UUID>()
     for a in annotations {
-      guard ids.insert(a.id).inserted,a.startTimestamp.isFinite,a.endTimestamp.isFinite,
+      guard known.contains(a.exerciseID),ids.insert(a.id).inserted,a.startTimestamp.isFinite,a.endTimestamp.isFinite,
         a.endTimestamp>a.startTimestamp,a.actualReps.map({$0>=0}) ?? true,
         a.weightKG.map({$0.isFinite && $0>=0}) ?? true else {throw ReadError.invalidAnnotation}
       if let first, let last {guard a.startTimestamp>=first-0.001,a.endTimestamp<=last+0.001 else {throw ReadError.invalidAnnotation}}

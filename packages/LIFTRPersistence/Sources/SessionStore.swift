@@ -19,6 +19,11 @@ extension RecordingStore {
       else {throw StoreError.deleted}
   }
   func cleanupDeletedFiles(id:UUID) throws {
+    previewCache.removeValue(forKey:id)
+    for url in try FileManager.default.contentsOfDirectory(at:directory,includingPropertiesForKeys:nil)
+      where url.lastPathComponent.hasPrefix(id.uuidString+".") && url.pathExtension=="transfer-journal" {
+      try FileManager.default.removeItem(at:url)
+    }
     for suffix in [".liftr.json",".metadata.json",".events.jsonl",".registered.json",".journal.json",".liftr-deleting",".metadata-deleting"] {
       let url=directory.appendingPathComponent(id.uuidString+suffix)
       if FileManager.default.fileExists(atPath:url.path) {try FileManager.default.removeItem(at:url)}
@@ -104,8 +109,10 @@ extension RecordingStore {
       if FileManager.default.fileExists(atPath:fileURL(id:metadata.id).path) {
         let preview=try loadPreview(id:metadata.id,maxPoints:16)
         originals=preview.annotations
-        guard let first=preview.firstTimestamp,let last=preview.lastTimestamp,
-          a.startTimestamp>=first-0.001,a.endTimestamp<=last+0.001 else {throw StoreError.invalidAnnotation}
+        if metadata.status != .interrupted {
+          guard let first=preview.firstTimestamp,let last=preview.lastTimestamp,
+            a.startTimestamp>=first-0.001,a.endTimestamp<=last+0.001 else {throw StoreError.invalidAnnotation}
+        }
       } else if let info=metadata.sessionInfo {
         if let first=info.startedMonotonicTimestamp,a.startTimestamp<first-0.001 {throw StoreError.invalidAnnotation}
         if let last=info.endedMonotonicTimestamp,a.endTimestamp>last+0.001 {throw StoreError.invalidAnnotation}
@@ -148,7 +155,10 @@ extension RecordingStore {
         originals[0].exerciseID=review.exerciseID;originals[0].actualReps=review.actualReps;originals[0].weightKG=review.weightKG
       }
     }
-    return SessionEventReducer.annotations(original:originals,events:try events(recordingID:recordingID))
+    let reduced=SessionEventReducer.annotations(original:originals,events:try events(recordingID:recordingID))
+    guard let first=preview.firstTimestamp,let last=preview.lastTimestamp else {return []}
+    // Incomplete recovered tails remain in original evidence, never become valid labels for missing samples.
+    return reduced.filter {$0.startTimestamp>=first-0.001 && $0.endTimestamp<=last+0.001}
   }
   private func sessionMetadata(id:UUID) throws -> [RecordingMetadata] {
     _ = try list() // restore raw indexes without reading sample arrays
@@ -211,7 +221,7 @@ extension RecordingStore {
       _ = try importJournal(at:directory.appendingPathComponent(id.uuidString+".journal.json"),expectedID:id)
     }
     return try index.state("journal-committed:"+id.uuidString)==Data(digest.utf8)
-      && FileIntegrity.sha256(fileURL(id:id))==expected
+      && rawHash(id:id)==expected
   }
   func previewFingerprint(id:UUID) throws -> String {
     let attrs=try FileManager.default.attributesOfItem(atPath:fileURL(id:id).path)
@@ -220,6 +230,15 @@ extension RecordingStore {
   func cachePreview(_ preview:RecordingPreview) throws {
     if previewCache.count>=8 {previewCache.removeAll(keepingCapacity:true)}
     previewCache[preview.metadata.id]=CachedPreview(fingerprint:try previewFingerprint(id:preview.metadata.id),preview:preview)
+  }
+  func rawHash(id:UUID) throws -> String {
+    let fingerprint=try previewFingerprint(id:id)
+    if let data=try index.state("raw-fingerprint:"+id.uuidString),data==Data(fingerprint.utf8),
+      let hash=try index.state("raw-hash:"+id.uuidString),let string=String(data:hash,encoding:.utf8) {return string}
+    let hash=try FileIntegrity.sha256(fileURL(id:id))
+    try index.setState("raw-hash:"+id.uuidString,Data(hash.utf8))
+    try index.setState("raw-fingerprint:"+id.uuidString,Data(fingerprint.utf8))
+    return hash
   }
   func receivedJournal(recordingID:UUID) throws -> SessionJournal? {
     let url=directory.appendingPathComponent(recordingID.uuidString+".journal.json")
@@ -230,12 +249,17 @@ extension RecordingStore {
   }
   public func makeJournalSnapshot(recordingID:UUID) throws -> URL {
     let metadata=try registeredMetadata(id:recordingID)
-    let hash=FileManager.default.fileExists(atPath:fileURL(id:recordingID).path) ? try FileIntegrity.sha256(fileURL(id:recordingID)):nil
+    let hash=FileManager.default.fileExists(atPath:fileURL(id:recordingID).path) ? try rawHash(id:recordingID):nil
     let journal=SessionJournal(metadata:metadata,events:try events(recordingID:recordingID),rawSHA256:hash)
     let url=directory.appendingPathComponent(recordingID.uuidString+".journal.json")
     try FileIntegrity.durableWrite(RecordingJSON.encoder().encode(journal),to:url)
-    try index.setState("journal-committed:"+recordingID.uuidString,Data(try FileIntegrity.sha256(url).utf8))
-    return url
+    let digest=try FileIntegrity.sha256(url)
+    try index.setState("journal-committed:"+recordingID.uuidString,Data(digest.utf8))
+    let immutable=directory.appendingPathComponent(recordingID.uuidString+"."+digest+".transfer-journal")
+    if !FileManager.default.fileExists(atPath:immutable.path) {
+      try FileIntegrity.durableWrite(RecordingJSON.encoder().encode(journal),to:immutable)
+    }
+    return immutable
   }
   @discardableResult public func importJournal(at source:URL,expectedID:UUID?=nil) throws -> UUID {
     guard (try source.resourceValues(forKeys:[.fileSizeKey])).fileSize ?? 0 <= 16_777_216 else {throw StoreError.invalidEvent}
@@ -273,12 +297,17 @@ extension RecordingStore {
     let url=directory.appendingPathComponent(recordingID.uuidString+".journal.json")
     return FileManager.default.fileExists(atPath:url.path) ? try FileIntegrity.sha256(url):nil
   }
+  public func acknowledgeDeletedReceipt(id:UUID) throws {
+    try index.setState("phone-deleted:"+id.uuidString,Data("durably-rejected".utf8))
+  }
   public func acknowledgeEvidence(id:UUID,journalSHA256:String?) throws -> Bool {
     let m=try registeredMetadata(id:id)
     if m.schemaVersion>=2 {
       guard let journalSHA256,journalSHA256 == (try journalDigest(recordingID:id)) else {return false}
     }
-    try index.acknowledge(id:id);return true
+    try index.acknowledge(id:id)
+    if let journalSHA256 {try index.setState("ack-journal:"+id.uuidString,Data(journalSHA256.utf8))}
+    return true
   }
 }
 

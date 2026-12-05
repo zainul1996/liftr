@@ -12,8 +12,8 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.2.0"
+    CURRENT_PROJECT_VERSION: "2"
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: ""
     ENABLE_USER_SCRIPT_SANDBOXING: YES
@@ -74,7 +74,7 @@ targets:
         WKApplication: true
         WKCompanionAppBundleIdentifier: com.zainul.liftr
         WKRunsIndependentlyOfCompanionApp: true
-        WKBackgroundModes: [workout-processing]
+        WKBackgroundModes: [workout-processing, audio]
         NSHealthShareUsageDescription: LIFTR requests workout access to record your strength training sessions.
         NSHealthUpdateUsageDescription: LIFTR saves workouts only when you start a recording session.
         NSMotionUsageDescription: LIFTR records wrist motion only when you intentionally start data collection.

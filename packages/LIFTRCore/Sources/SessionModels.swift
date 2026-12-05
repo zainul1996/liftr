@@ -1,5 +1,8 @@
 import Foundation
 
+public enum RepCountSource: String, Codable, Sendable {
+  case humanEntered, acceptedEstimate, unknown
+}
 public enum AnnotationBoundarySource: String, Codable, Sendable {
   case manualTap, estimatedConfirmed, manualCorrection, legacyUnknown
 }

@@ -25,6 +25,10 @@ extension RecordingStore {
       let effectivePath=base+"effective-annotations.json"
       let metadataPath=base+"sensor-metadata.json"
       let reviewsPath=base+"legacy-reviews.json"
+      let qualityPath=base+"quality-summary.json"
+      members.append(try writer.add(path:qualityPath,data:encoder.encode(ExportQuality(sampleCount:preview.sampleCount,
+        firstTimestamp:preview.firstTimestamp,lastTimestamp:preview.lastTimestamp,measuredHz:preview.measuredHz,
+        largestGapSeconds:preview.largestGap,discardedSamples:nil))))
       let effective=try effectiveAnnotations(recordingID:recordingID)
       members.append(try writer.add(path:eventPath,data:encoder.encode(events)))
       members.append(try writer.add(path:originalPath,data:encoder.encode(preview.annotations)))
@@ -66,4 +70,9 @@ private struct ExportRecord:Codable {
 private struct SessionExportManifest:Codable {
   var format:String;var schemaVersion:Int;var sessionID:UUID;var title:String;var createdAt:Date
   var synthetic:Bool;var recordings:[ExportRecord];var files:[StoredZIPWriter.Member]
+}
+
+private struct ExportQuality:Codable {
+  var sampleCount:Int;var firstTimestamp:Double?;var lastTimestamp:Double?;var measuredHz:Double?
+  var largestGapSeconds:Double;var discardedSamples:Int?
 }

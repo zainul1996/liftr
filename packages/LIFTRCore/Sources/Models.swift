@@ -161,12 +161,13 @@ public struct SetAnnotation: Codable, Identifiable, Equatable, Sendable {
   public var endTapTimestamp: TimeInterval?
   public var confirmedAt: Date?
   public var proposalID: UUID?
+  public var repCountSource: RepCountSource?
   public init(
     id: UUID = UUID(), exerciseID: String, startTimestamp: TimeInterval, endTimestamp: TimeInterval,
     actualReps: Int? = nil, weightKG: Double? = nil, repBoundaries: [TimeInterval]? = nil,
     equipment: String? = nil, boundarySource: AnnotationBoundarySource? = nil,
     startTapTimestamp: TimeInterval? = nil, endTapTimestamp: TimeInterval? = nil,
-    confirmedAt: Date? = nil, proposalID: UUID? = nil
+    confirmedAt: Date? = nil, proposalID: UUID? = nil, repCountSource: RepCountSource? = nil
   ) {
     self.id = id
     self.exerciseID = exerciseID
@@ -181,6 +182,7 @@ public struct SetAnnotation: Codable, Identifiable, Equatable, Sendable {
     self.endTapTimestamp = endTapTimestamp
     self.confirmedAt = confirmedAt
     self.proposalID = proposalID
+    self.repCountSource = repCountSource
   }
 }
 public struct Recording: Codable, Identifiable, Equatable, Sendable {

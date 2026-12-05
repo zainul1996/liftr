@@ -250,7 +250,14 @@ public actor RecordingStore {
   public func acknowledgeTransfer(id: UUID) throws { try index.acknowledge(id: id) }
   public func pendingTransfers() throws -> [RecordingMetadata] {
     let acknowledged = try index.acknowledgedIDs()
-    return try list().filter { !acknowledged.contains($0.id) }
+    return try list().filter { metadata in
+      if try index.state("phone-deleted:"+metadata.id.uuidString) != nil {return false}
+      if metadata.schemaVersion>=2 {
+        guard let digest=try journalDigest(recordingID:metadata.id) else {return true}
+        return try index.state("ack-journal:"+metadata.id.uuidString) != Data(digest.utf8)
+      }
+      return !acknowledged.contains(metadata.id)
+    }
   }
   @discardableResult public func appendReview(recordingID: UUID, review: RecordingReview) throws
     -> [RecordingReview]
