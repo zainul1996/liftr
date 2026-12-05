@@ -122,7 +122,7 @@ public struct RecordingMetadata: Codable, Identifiable, Equatable, Sendable {
     equipment: String? = nil, weightKG: Double? = nil, actualReps: Int? = nil,
     startedAt: Date = Date(), endedAt: Date? = nil, watchWrist: String, watchModel: String,
     watchOSVersion: String, sensorConfiguration: SensorConfiguration = .init(),
-    schemaVersion: Int = 1, taxonomyVersion: Int = 1,
+    schemaVersion: Int = 1, taxonomyVersion: Int? = nil,
     labelReviewStatus: LabelReviewStatus = .unreviewed, mode: RecordingMode = .set,
     status: RecordingStatus = .complete, sessionInfo: SessionInformation? = nil
   ) {
@@ -140,7 +140,7 @@ public struct RecordingMetadata: Codable, Identifiable, Equatable, Sendable {
     self.watchOSVersion = watchOSVersion
     self.sensorConfiguration = sensorConfiguration
     self.schemaVersion = schemaVersion
-    self.taxonomyVersion = taxonomyVersion
+    self.taxonomyVersion = taxonomyVersion ?? (schemaVersion >= 2 ? ExerciseLibrary.taxonomyVersion : 1)
     self.labelReviewStatus = labelReviewStatus
     self.mode = mode
     self.status = status

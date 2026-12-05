@@ -15,19 +15,28 @@ public struct SessionInformation: Codable, Equatable, Sendable {
   public var taxonomySnapshot: [ExerciseDefinition]
   public var pilotEnabled: Bool
   public var synthetic: Bool
+  public var detectorConfiguration: [String: Double]?
+  public var crownOrientation: String?
+  public var sensorAvailability: [String: String]?
   public init(title: String? = nil, timeZoneIdentifier: String = TimeZone.current.identifier,
     startedMonotonicTimestamp: TimeInterval? = nil, endedMonotonicTimestamp: TimeInterval? = nil,
     appVersion: String = "0.2.0", detectorVersion: String? = nil,
     taxonomySnapshot: [ExerciseDefinition] = ExerciseLibrary.all, pilotEnabled: Bool = true,
-    synthetic: Bool = false) {
+    synthetic: Bool = false, detectorConfiguration: [String: Double]? = nil,
+    crownOrientation: String? = nil, sensorAvailability: [String: String]? = nil) {
     self.title = title; self.timeZoneIdentifier = timeZoneIdentifier
     self.startedMonotonicTimestamp = startedMonotonicTimestamp
     self.endedMonotonicTimestamp = endedMonotonicTimestamp; self.appVersion = appVersion
     self.detectorVersion = detectorVersion; self.taxonomySnapshot = taxonomySnapshot
     self.pilotEnabled = pilotEnabled; self.synthetic = synthetic
+    self.detectorConfiguration=detectorConfiguration; self.crownOrientation=crownOrientation
+    self.sensorAvailability=sensorAvailability
   }
 }
 
+public enum ProposalCandidateProvenance: String, Codable, Sendable {
+  case independent, confirmedContext, manualContext, unknown
+}
 public struct ExperimentalProposal: Codable, Identifiable, Equatable, Sendable {
   public var id: UUID
   public var startTimestamp: TimeInterval
@@ -37,12 +46,15 @@ public struct ExperimentalProposal: Codable, Identifiable, Equatable, Sendable {
   public var methodVersion: String
   public var evidence: String
   public var lowMotion: Bool
+  public var candidateProvenance: ProposalCandidateProvenance?
   public init(id: UUID = UUID(), startTimestamp: TimeInterval, endTimestamp: TimeInterval,
     estimatedReps: Int? = nil, candidateExerciseIDs: [String] = [],
-    methodVersion: String, evidence: String, lowMotion: Bool = false) {
+    methodVersion: String, evidence: String, lowMotion: Bool = false,
+    candidateProvenance: ProposalCandidateProvenance? = .unknown) {
     self.id=id; self.startTimestamp=startTimestamp; self.endTimestamp=endTimestamp
     self.estimatedReps=estimatedReps; self.candidateExerciseIDs=candidateExerciseIDs
     self.methodVersion=methodVersion; self.evidence=evidence; self.lowMotion=lowMotion
+    self.candidateProvenance=candidateProvenance
   }
 }
 
@@ -105,7 +117,7 @@ public struct PreviewSample: Codable, Equatable, Sendable {
     self.rotationMagnitude=rotationMagnitude
   }
 }
-public struct RecordingPreview: Sendable {
+public struct RecordingPreview: Codable, Sendable {
   public var metadata: RecordingMetadata
   public var annotations: [SetAnnotation]
   public var sampleCount: Int
@@ -126,11 +138,31 @@ public struct RecordingPreview: Sendable {
 
 public enum SessionEventReducer {
   public static func annotations(original: [SetAnnotation], events: [SessionEvent]) -> [SetAnnotation] {
-    var values=Dictionary(uniqueKeysWithValues: original.map { ($0.id,$0) })
+    reduce(original: original, events: events).annotations
+  }
+  public static func reduce(original: [SetAnnotation], events: [SessionEvent]) -> AnnotationReductionResult {
+    var values: [UUID: SetAnnotation]=[:]
+    var duplicates: [UUID]=[]
+    for item in original {
+      if values[item.id] != nil { duplicates.append(item.id) } else { values[item.id]=item }
+    }
     for event in events {
       if [.manualSetEnded,.proposalConfirmed,.annotationCorrected].contains(event.kind),
          let annotation=event.annotation { values[annotation.id]=annotation }
     }
-    return values.values.sorted { $0.startTimestamp < $1.startTimestamp }
+    return .init(annotations: values.values.sorted { $0.startTimestamp < $1.startTimestamp }, duplicateOriginalIDs: duplicates)
+  }
+}
+public struct AnnotationReductionResult: Sendable {
+  public var annotations: [SetAnnotation]
+  public var duplicateOriginalIDs: [UUID]
+}
+public struct SessionJournal: Codable, Sendable {
+  public var schemaVersion: Int
+  public var metadata: RecordingMetadata
+  public var events: [SessionEvent]
+  public var rawSHA256: String?
+  public init(metadata: RecordingMetadata, events: [SessionEvent], rawSHA256: String? = nil) {
+    schemaVersion=2; self.metadata=metadata; self.events=events; self.rawSHA256=rawSHA256
   }
 }
