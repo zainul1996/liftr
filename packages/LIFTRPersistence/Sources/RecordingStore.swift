@@ -6,7 +6,7 @@ public actor RecordingStore {
   let index: SQLiteRecordingIndex
   var persistenceWarnings: [String] = []
   public private(set) var damagedRecordingCount = 0
-  var previewCache:[UUID:CachedPreview]=[:]
+  var previewCache: [UUID: CachedPreview] = [:]
   public init(directory: URL) throws {
     self.directory = directory
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -115,41 +115,58 @@ public actor RecordingStore {
   public func save(_ recording: Recording) throws -> URL {
     try validate(metadata: recording.metadata)
     try rejectDeleted(recording.metadata)
-    let url=fileURL(id:recording.id)
-    let bytes=try RecordingJSON.encoder().encode(recording)
-    if FileManager.default.fileExists(atPath:url.path) {
-      guard try FileIntegrity.sha256(url)==FileIntegrity.sha256(bytes) else {throw StoreError.conflictingPayload}
-    } else {try FileIntegrity.durableWrite(bytes,to:url)}
+    let url = fileURL(id: recording.id)
+    let bytes = try RecordingJSON.encoder().encode(recording)
+    if FileManager.default.fileExists(atPath: url.path) {
+      guard try FileIntegrity.sha256(url) == FileIntegrity.sha256(bytes) else {
+        throw StoreError.conflictingPayload
+      }
+    } else {
+      try FileIntegrity.durableWrite(bytes, to: url)
+    }
     try index.saveMetadata(recording.metadata)
     return url
   }
   /// Every raw sample is validated in a bounded buffer, including trusted local finalizations.
-  public func importFile(at source:URL,metadata:RecordingMetadata?=nil,expectedID:UUID?=nil) throws -> URL {
-    let preview=try StreamingRecordingReader.scan(source)
-    let resolved=preview.metadata
-    if let expectedID,expectedID != resolved.id {throw StoreError.identityMismatch}
-    if let metadata,try RecordingJSON.encoder().encode(metadata) != RecordingJSON.encoder().encode(resolved) {throw StoreError.identityMismatch}
-    try validate(metadata:resolved);try rejectDeleted(resolved)
-    let hash=try FileIntegrity.sha256(source)
-    if let journal=try receivedJournal(recordingID:resolved.id) {
-      guard journal.rawSHA256==hash,
-        try RecordingJSON.encoder().encode(journal.metadata)==RecordingJSON.encoder().encode(resolved)
-        else {throw StoreError.conflictingPayload}
+  public func importFile(
+    at source: URL, metadata: RecordingMetadata? = nil, expectedID: UUID? = nil
+  ) throws -> URL {
+    let preview = try StreamingRecordingReader.scan(source)
+    let resolved = preview.metadata
+    if let expectedID, expectedID != resolved.id { throw StoreError.identityMismatch }
+    if let metadata,
+      try RecordingJSON.encoder().encode(metadata) != RecordingJSON.encoder().encode(resolved)
+    {
+      throw StoreError.identityMismatch
     }
-    let destination=fileURL(id:resolved.id)
-    if FileManager.default.fileExists(atPath:destination.path) {
-      guard try FileIntegrity.sha256(destination)==hash else {throw StoreError.conflictingPayload}
+    try validate(metadata: resolved)
+    try rejectDeleted(resolved)
+    let hash = try FileIntegrity.sha256(source)
+    if let journal = try receivedJournal(recordingID: resolved.id) {
+      guard journal.rawSHA256 == hash,
+        try RecordingJSON.encoder().encode(journal.metadata)
+          == RecordingJSON.encoder().encode(resolved)
+      else { throw StoreError.conflictingPayload }
+    }
+    let destination = fileURL(id: resolved.id)
+    if FileManager.default.fileExists(atPath: destination.path) {
+      guard try FileIntegrity.sha256(destination) == hash else {
+        throw StoreError.conflictingPayload
+      }
     } else {
-      let temporary=directory.appendingPathComponent(UUID().uuidString+".incoming")
-      defer {try? FileManager.default.removeItem(at:temporary)}
-      try FileManager.default.copyItem(at:source,to:temporary);try synchronize(temporary)
-      try FileManager.default.moveItem(at:temporary,to:destination)
+      let temporary = directory.appendingPathComponent(UUID().uuidString + ".incoming")
+      defer { try? FileManager.default.removeItem(at: temporary) }
+      try FileManager.default.copyItem(at: source, to: temporary)
+      try synchronize(temporary)
+      try FileManager.default.moveItem(at: temporary, to: destination)
     }
     try index.saveMetadata(resolved)
     try cachePreview(preview)
-    try index.setState("raw-hash:"+resolved.id.uuidString,Data(hash.utf8))
+    try index.setState("raw-hash:" + resolved.id.uuidString, Data(hash.utf8))
     // An early journal must agree before the session can be acknowledged or exported.
-    if let journal=try receivedJournal(recordingID:resolved.id),let expected=journal.rawSHA256,expected != hash {
+    if let journal = try receivedJournal(recordingID: resolved.id),
+      let expected = journal.rawSHA256, expected != hash
+    {
       throw StoreError.conflictingPayload
     }
     return destination
@@ -175,7 +192,7 @@ public actor RecordingStore {
         continue
       }
       do {
-        if try isDeleted(recordingID:id) {continue}
+        if try isDeleted(recordingID: id) { continue }
         let summary = try? index.metadata(id: id)
         let metadata: RecordingMetadata
         if let summary, summary.id == id {
@@ -200,7 +217,7 @@ public actor RecordingStore {
     return result.sorted { $0.startedAt > $1.startedAt }
   }
   public func load(id: UUID) throws -> Recording {
-    guard try !isDeleted(recordingID:id) else {throw StoreError.deleted}
+    guard try !isDeleted(recordingID: id) else { throw StoreError.deleted }
     let recording = try RecordingJSON.decoder().decode(
       Recording.self, from: Data(contentsOf: fileURL(id: id)))
     try validate(metadata: recording.metadata)
@@ -211,9 +228,13 @@ public actor RecordingStore {
     directory.appendingPathComponent(id.uuidString + ".liftr.json")
   }
   public func delete(id: UUID) throws {
-    if try isDeleted(recordingID:id) {try cleanupDeletedFiles(id:id);return}
-    let metadata=try index.metadata(id:id) ?? (try? RecordingMetadataReader.read(from:fileURL(id:id)))
-    let marker=deletionURL(id:id)
+    if try isDeleted(recordingID: id) {
+      try cleanupDeletedFiles(id: id)
+      return
+    }
+    let metadata =
+      try index.metadata(id: id) ?? (try? RecordingMetadataReader.read(from: fileURL(id: id)))
+    let marker = deletionURL(id: id)
     let pairs = [
       (fileURL(id: id), directory.appendingPathComponent(id.uuidString + ".liftr-deleting")),
       (summaryURL(id: id), directory.appendingPathComponent(id.uuidString + ".metadata-deleting")),
@@ -226,11 +247,11 @@ public actor RecordingStore {
           try FileManager.default.moveItem(at: original, to: staged)
           moved.append((original, staged))
         }
-        let payload=DeletionMarker(recordingID:id,sessionID:metadata?.sessionID)
-        try FileIntegrity.durableWrite(try RecordingJSON.encoder().encode(payload),to:marker)
+        let payload = DeletionMarker(recordingID: id, sessionID: metadata?.sessionID)
+        try FileIntegrity.durableWrite(try RecordingJSON.encoder().encode(payload), to: marker)
       }
     } catch {
-      try? FileManager.default.removeItem(at:marker)
+      try? FileManager.default.removeItem(at: marker)
       for (original, staged) in moved.reversed() {
         if !FileManager.default.fileExists(atPath: original.path) {
           try? FileManager.default.moveItem(at: staged, to: original)
@@ -238,7 +259,7 @@ public actor RecordingStore {
       }
       throw error
     }
-    try cleanupDeletedFiles(id:id)
+    try cleanupDeletedFiles(id: id)
     for (_, staged) in pairs where FileManager.default.fileExists(atPath: staged.path) {
       do { try FileManager.default.removeItem(at: staged) } catch {
         persistenceWarnings.append(
@@ -251,10 +272,10 @@ public actor RecordingStore {
   public func pendingTransfers() throws -> [RecordingMetadata] {
     let acknowledged = try index.acknowledgedIDs()
     return try list().filter { metadata in
-      if try index.state("phone-deleted:"+metadata.id.uuidString) != nil {return false}
-      if metadata.schemaVersion>=2 {
-        guard let digest=try journalDigest(recordingID:metadata.id) else {return true}
-        return try index.state("ack-journal:"+metadata.id.uuidString) != Data(digest.utf8)
+      if try index.state("phone-deleted:" + metadata.id.uuidString) != nil { return false }
+      if metadata.schemaVersion >= 2 {
+        guard let digest = try journalDigest(recordingID: metadata.id) else { return true }
+        return try index.state("ack-journal:" + metadata.id.uuidString) != Data(digest.utf8)
       }
       return !acknowledged.contains(metadata.id)
     }
@@ -269,8 +290,8 @@ public actor RecordingStore {
     return try index.appendReview(recordingID: recordingID, review: review)
   }
   private func validateReview(_ review: RecordingReview) throws {
-    guard review.actualReps.map { $0 >= 0 } ?? true,
-      review.weightKG.map { $0.isFinite && $0 >= 0 } ?? true,
+    guard review.actualReps.map({ $0 >= 0 }) ?? true,
+      review.weightKG.map({ $0.isFinite && $0 >= 0 }) ?? true,
       ExerciseLibrary.find(id: review.exerciseID) != nil
     else { throw StoreError.invalidMetadata }
   }
@@ -311,13 +332,18 @@ public actor RecordingStore {
     directory.appendingPathComponent(id.uuidString + ".metadata.json")
   }
   func validate(metadata: RecordingMetadata) throws {
-    guard [1,2].contains(metadata.schemaVersion) else { throw StoreError.unsupportedSchema }
+    guard [1, 2].contains(metadata.schemaVersion) else { throw StoreError.unsupportedSchema }
     guard !metadata.participantID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
       metadata.sensorConfiguration.targetHz.isFinite, metadata.sensorConfiguration.targetHz > 0,
       metadata.weightKG.map({ $0.isFinite && $0 >= 0 }) ?? true,
       metadata.actualReps.map({ $0 >= 0 }) ?? true
     else { throw StoreError.invalidMetadata }
     if let end = metadata.endedAt, end < metadata.startedAt { throw StoreError.invalidMetadata }
+    if metadata.schemaVersion >= 2 {
+      guard let info = metadata.sessionInfo, TimeZone(identifier: info.timeZoneIdentifier) != nil,
+        !info.taxonomySnapshot.isEmpty, metadata.taxonomyVersion > 0
+      else { throw StoreError.invalidMetadata }
+    }
   }
   public enum StoreError: Error {
     case unsupportedSchema, identityMismatch, invalidMetadata, missingRecording, deleted,

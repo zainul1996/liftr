@@ -36,11 +36,14 @@ public enum ExerciseLibrary {
     .init(
       id: "seated_leg_curl", name: "Seated Leg Curl",
       equipment: "Seated leg curl machine, provisional"),
-    .init(id: "machine_lateral_raise", name: "Machine Lateral Raise", equipment: "Seated arm-pad machine"),
+    .init(
+      id: "machine_lateral_raise", name: "Machine Lateral Raise",
+      equipment: "Seated arm-pad machine"),
     .init(id: "machine_pec_fly", name: "Pec Deck Fly", equipment: "Seated pec fly machine"),
     .init(id: "machine_rear_delt", name: "Rear Delt Fly", equipment: "Seated rear delt machine"),
     .init(id: "seated_row", name: "Seated Row", equipment: "Seated row machine"),
-    .init(id: "machine_lat_pulldown", name: "Machine Pulldown", equipment: "Fixed pulldown machine"),
+    .init(
+      id: "machine_lat_pulldown", name: "Machine Pulldown", equipment: "Fixed pulldown machine"),
     .init(id: "other", name: "Other / Manual", equipment: "User-described exercise"),
   ]
   public static func find(id: String) -> ExerciseDefinition? { all.first { $0.id == id } }
@@ -140,7 +143,8 @@ public struct RecordingMetadata: Codable, Identifiable, Equatable, Sendable {
     self.watchOSVersion = watchOSVersion
     self.sensorConfiguration = sensorConfiguration
     self.schemaVersion = schemaVersion
-    self.taxonomyVersion = taxonomyVersion ?? (schemaVersion >= 2 ? ExerciseLibrary.taxonomyVersion : 1)
+    self.taxonomyVersion =
+      taxonomyVersion ?? (schemaVersion >= 2 ? ExerciseLibrary.taxonomyVersion : 1)
     self.labelReviewStatus = labelReviewStatus
     self.mode = mode
     self.status = status

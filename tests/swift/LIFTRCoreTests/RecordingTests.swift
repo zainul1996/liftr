@@ -6,8 +6,8 @@ import XCTest
 
 final class RecordingTests: XCTestCase {
   func testTaxonomyIsStableAndManualUntilValidated() {
-    XCTAssertEqual(ExerciseLibrary.all.count, 9)
-    XCTAssertEqual(Set(ExerciseLibrary.all.map(\.id)).count, 9)
+    XCTAssertEqual(ExerciseLibrary.all.count, 15)
+    XCTAssertEqual(Set(ExerciseLibrary.all.map(\.id)).count, 15)
     XCTAssertTrue(ExerciseLibrary.all.allSatisfy { $0.capability == .manual })
   }
   func testRoundTripAndIdempotentImport() async throws {
@@ -61,7 +61,10 @@ final class RecordingTests: XCTestCase {
     var duplicate = recording
     duplicate.metadata.participantID = "changed-duplicate"
     try RecordingJSON.encoder().encode(duplicate).write(to: incoming)
-    _ = try await store.importFile(at: incoming)
+    do {
+      _ = try await store.importFile(at: incoming)
+      XCTFail("Conflicting duplicate must be rejected")
+    } catch RecordingStore.StoreError.conflictingPayload {}
     let loaded = try await store.load(id: recording.id)
     let listed = try await store.list()
     XCTAssertEqual(loaded.metadata.participantID, "synthetic-only")
@@ -84,7 +87,7 @@ final class RecordingTests: XCTestCase {
     for change in [0, 1] {
       var recording = fixture()
       if change == 0 {
-        recording.metadata.schemaVersion = 2
+        recording.metadata.schemaVersion = 3
       } else {
         recording.metadata.actualReps = -1
       }

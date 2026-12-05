@@ -138,18 +138,25 @@ final class SQLiteRecordingIndex {
     }
   }
   func delete(id: UUID, stageFiles: () throws -> Void = {}) throws {
+    try deleteMany(ids: [id], stageFiles: stageFiles)
+  }
+  func deleteMany(ids: [UUID], stageFiles: () throws -> Void = {}) throws {
     try transaction {
-      for table in ["recording_metadata", "recording_reviews", "transfer_acknowledgements", "session_events"] {
-        let column = table == "recording_metadata" ? "id" : "recording_id"
-        try statement("DELETE FROM \(table) WHERE \(column)=?") { statement in
+      for id in ids {
+        for table in [
+          "recording_metadata", "recording_reviews", "transfer_acknowledgements", "session_events",
+        ] {
+          let column = table == "recording_metadata" ? "id" : "recording_id"
+          try statement("DELETE FROM \(table) WHERE \(column)=?") { statement in
+            try bind(id.uuidString, to: 1, in: statement)
+            try step(statement)
+          }
+        }
+        try statement("INSERT OR IGNORE INTO recording_deletions(recording_id) VALUES(?)") {
+          statement in
           try bind(id.uuidString, to: 1, in: statement)
           try step(statement)
         }
-      }
-      try statement("INSERT OR IGNORE INTO recording_deletions(recording_id) VALUES(?)") {
-        statement in
-        try bind(id.uuidString, to: 1, in: statement)
-        try step(statement)
       }
       try stageFiles()
     }
@@ -267,63 +274,89 @@ final class SQLiteRecordingIndex {
   }
   func allMetadata() throws -> [RecordingMetadata] {
     try statement("SELECT metadata FROM recording_metadata ORDER BY started_at") { s in
-      var items: [RecordingMetadata]=[]
+      var items: [RecordingMetadata] = []
       while true {
-        let status=sqlite3_step(s); if status==SQLITE_DONE {return items}
-        guard status==SQLITE_ROW,let bytes=sqlite3_column_blob(s,0) else {throw failure()}
-        items.append(try RecordingJSON.decoder().decode(RecordingMetadata.self,
-          from:Data(bytes:bytes,count:Int(sqlite3_column_bytes(s,0)))))
+        let status = sqlite3_step(s)
+        if status == SQLITE_DONE { return items }
+        guard status == SQLITE_ROW, let bytes = sqlite3_column_blob(s, 0) else { throw failure() }
+        items.append(
+          try RecordingJSON.decoder().decode(
+            RecordingMetadata.self,
+            from: Data(bytes: bytes, count: Int(sqlite3_column_bytes(s, 0)))))
       }
     }
   }
-  func state(_ key:String) throws -> Data? {
+  func state(_ key: String) throws -> Data? {
     try statement("SELECT value FROM pilot_state WHERE key=?") { s in
-      try bind(key,to:1,in:s);let status=sqlite3_step(s)
-      if status==SQLITE_DONE {return nil}
-      guard status==SQLITE_ROW,let bytes=sqlite3_column_blob(s,0) else {throw failure()}
-      return Data(bytes:bytes,count:Int(sqlite3_column_bytes(s,0)))
+      try bind(key, to: 1, in: s)
+      let status = sqlite3_step(s)
+      if status == SQLITE_DONE { return nil }
+      guard status == SQLITE_ROW, let bytes = sqlite3_column_blob(s, 0) else { throw failure() }
+      return Data(bytes: bytes, count: Int(sqlite3_column_bytes(s, 0)))
     }
   }
-  func setState(_ key:String,_ data:Data?) throws {
-    try statement(data == nil ? "DELETE FROM pilot_state WHERE key=?" : "INSERT OR REPLACE INTO pilot_state(key,value) VALUES(?,?)") { s in
-      try bind(key,to:1,in:s)
+  func setState(_ key: String, _ data: Data?) throws {
+    try statement(
+      data == nil
+        ? "DELETE FROM pilot_state WHERE key=?"
+        : "INSERT OR REPLACE INTO pilot_state(key,value) VALUES(?,?)"
+    ) { s in
+      try bind(key, to: 1, in: s)
       if let data {
-        guard data.withUnsafeBytes({sqlite3_bind_blob(s,2,$0.baseAddress,Int32(data.count),transient)})==SQLITE_OK else {throw failure()}
+        guard
+          data.withUnsafeBytes({
+            sqlite3_bind_blob(s, 2, $0.baseAddress, Int32(data.count), transient)
+          }) == SQLITE_OK
+        else { throw failure() }
       }
       try step(s)
     }
   }
-  func insertEvent(_ event:SessionEvent) throws {
-    let bytes=try RecordingJSON.encoder().encode(event)
-    if let existing=try eventPayload(id:event.id) {
-      guard existing==bytes else {throw RecordingStore.StoreError.conflictingPayload}
+  func insertEvent(_ event: SessionEvent) throws {
+    let bytes = try RecordingJSON.encoder().encode(event)
+    if let existing = try eventPayload(id: event.id) {
+      guard existing == bytes else { throw RecordingStore.StoreError.conflictingPayload }
       return
     }
-    try statement("INSERT INTO session_events(id,recording_id,session_id,payload) VALUES(?,?,?,?)") { s in
-      try bind(event.id.uuidString,to:1,in:s);try bind(event.recordingID.uuidString,to:2,in:s)
-      try bind(event.sessionID.uuidString,to:3,in:s)
-      guard bytes.withUnsafeBytes({sqlite3_bind_blob(s,4,$0.baseAddress,Int32(bytes.count),transient)})==SQLITE_OK else {throw failure()}
+    try statement("INSERT INTO session_events(id,recording_id,session_id,payload) VALUES(?,?,?,?)")
+    { s in
+      try bind(event.id.uuidString, to: 1, in: s)
+      try bind(event.recordingID.uuidString, to: 2, in: s)
+      try bind(event.sessionID.uuidString, to: 3, in: s)
+      guard
+        bytes.withUnsafeBytes({
+          sqlite3_bind_blob(s, 4, $0.baseAddress, Int32(bytes.count), transient)
+        }) == SQLITE_OK
+      else { throw failure() }
       try step(s)
     }
   }
-  private func eventPayload(id:UUID) throws -> Data? {
+  private func eventPayload(id: UUID) throws -> Data? {
     try statement("SELECT payload FROM session_events WHERE id=?") { s in
-      try bind(id.uuidString,to:1,in:s);let status=sqlite3_step(s)
-      if status==SQLITE_DONE {return nil}
-      guard status==SQLITE_ROW,let bytes=sqlite3_column_blob(s,0) else {throw failure()}
-      return Data(bytes:bytes,count:Int(sqlite3_column_bytes(s,0)))
+      try bind(id.uuidString, to: 1, in: s)
+      let status = sqlite3_step(s)
+      if status == SQLITE_DONE { return nil }
+      guard status == SQLITE_ROW, let bytes = sqlite3_column_blob(s, 0) else { throw failure() }
+      return Data(bytes: bytes, count: Int(sqlite3_column_bytes(s, 0)))
     }
   }
-  func events(recordingID:UUID?=nil,sessionID:UUID?=nil) throws -> [SessionEvent] {
-    let query=recordingID != nil ? "WHERE recording_id=?" : (sessionID != nil ? "WHERE session_id=?" : "")
+  func events(recordingID: UUID? = nil, sessionID: UUID? = nil) throws -> [SessionEvent] {
+    let query =
+      recordingID != nil ? "WHERE recording_id=?" : (sessionID != nil ? "WHERE session_id=?" : "")
     return try statement("SELECT payload FROM session_events \(query) ORDER BY rowid") { s in
-      if let recordingID {try bind(recordingID.uuidString,to:1,in:s)}
-      else if let sessionID {try bind(sessionID.uuidString,to:1,in:s)}
-      var values:[SessionEvent]=[]
+      if let recordingID {
+        try bind(recordingID.uuidString, to: 1, in: s)
+      } else if let sessionID {
+        try bind(sessionID.uuidString, to: 1, in: s)
+      }
+      var values: [SessionEvent] = []
       while true {
-        let status=sqlite3_step(s);if status==SQLITE_DONE{return values}
-        guard status==SQLITE_ROW,let bytes=sqlite3_column_blob(s,0) else {throw failure()}
-        values.append(try RecordingJSON.decoder().decode(SessionEvent.self,from:Data(bytes:bytes,count:Int(sqlite3_column_bytes(s,0)))))
+        let status = sqlite3_step(s)
+        if status == SQLITE_DONE { return values }
+        guard status == SQLITE_ROW, let bytes = sqlite3_column_blob(s, 0) else { throw failure() }
+        values.append(
+          try RecordingJSON.decoder().decode(
+            SessionEvent.self, from: Data(bytes: bytes, count: Int(sqlite3_column_bytes(s, 0)))))
       }
     }
   }

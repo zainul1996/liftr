@@ -57,27 +57,40 @@ import LIFTRPersistence
         status = "Queued for iPhone"
       #endif
     }
-    public func enqueueJournal(recordingID:UUID) async {
+    public func enqueueJournal(recordingID: UUID) async {
       do {
-        let raw=await store.fileURL(id:recordingID)
-        guard FileManager.default.fileExists(atPath:raw.path) else {
-          status="Active session details saved locally";return
+        let raw = await store.fileURL(id: recordingID)
+        guard FileManager.default.fileExists(atPath: raw.path) else {
+          status = "Active session details saved locally"
+          return
         }
-        let url=try await store.makeJournalSnapshot(recordingID:recordingID)
-        if isSyntheticUITest {status="Synthetic session details saved locally";return}
+        let url = try await store.makeJournalSnapshot(recordingID: recordingID)
+        if isSyntheticUITest {
+          status = "Synthetic session details saved locally"
+          return
+        }
         #if os(watchOS)
           guard WCSession.default.activationState == .activated else {
-            status="Session details saved locally. Waiting for connection.";return
+            status = "Session details saved locally. Waiting for connection."
+            return
           }
-          let digest=try FileIntegrity.sha256(url)
-          guard !WCSession.default.outstandingFileTransfers.contains(where:{
-            $0.file.metadata?["recordingID"] as? String == recordingID.uuidString
-              && $0.file.metadata?["journalSHA256"] as? String == digest
-          }) else {return}
-          WCSession.default.transferFile(url,metadata:["kind":"journal","recordingID":recordingID.uuidString,"journalSHA256":digest])
-          status="Raw recording and session details queued"
+          let digest = try FileIntegrity.sha256(url)
+          guard
+            !WCSession.default.outstandingFileTransfers.contains(where: {
+              $0.file.metadata?["recordingID"] as? String == recordingID.uuidString
+                && $0.file.metadata?["journalSHA256"] as? String == digest
+            })
+          else { return }
+          WCSession.default.transferFile(
+            url,
+            metadata: [
+              "kind": "journal", "recordingID": recordingID.uuidString, "journalSHA256": digest,
+            ])
+          status = "Raw recording and session details queued"
         #endif
-      } catch {status="Session details retained locally. Retry transfer: \(error.localizedDescription)"}
+      } catch {
+        status = "Session details retained locally. Retry transfer: \(error.localizedDescription)"
+      }
     }
     /// Cancels queued copies where the system still permits it. Already delivered copies are separate.
     @discardableResult public func cancelPending(recordingID: UUID) -> Int {
@@ -97,7 +110,7 @@ import LIFTRPersistence
         do {
           for metadata in try await store.pendingTransfers() {
             enqueue(fileURL: await store.fileURL(id: metadata.id), recordingID: metadata.id)
-            if metadata.schemaVersion>=2 {await enqueueJournal(recordingID:metadata.id)}
+            if metadata.schemaVersion >= 2 { await enqueueJournal(recordingID: metadata.id) }
           }
         } catch { status = "Unable to load pending recordings: \(error.localizedDescription)" }
       #else
@@ -121,8 +134,8 @@ import LIFTRPersistence
       let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(
         UUID().uuidString + ".liftr.json")
       let declaredID = file.metadata?["recordingID"] as? String
-      let kind=file.metadata?["kind"] as? String ?? "raw"
-      let declaredDigest=file.metadata?["journalSHA256"] as? String
+      let kind = file.metadata?["kind"] as? String ?? "raw"
+      let declaredDigest = file.metadata?["journalSHA256"] as? String
       do { try FileManager.default.copyItem(at: file.fileURL, to: temporary) } catch {
         let message = error.localizedDescription
         Task { @MainActor in self.status = "Receive failed: \(message)" }
@@ -135,54 +148,70 @@ import LIFTRPersistence
           guard declaredID == nil || expectedID != nil else {
             throw RecordingStore.StoreError.identityMismatch
           }
-          let id:UUID
-          if kind=="journal" {
-            if let declaredDigest,try FileIntegrity.sha256(temporary) != declaredDigest {
+          let id: UUID
+          if kind == "journal" {
+            if let declaredDigest, try FileIntegrity.sha256(temporary) != declaredDigest {
               throw RecordingStore.StoreError.conflictingPayload
             }
-            id=try await store.importJournal(at:temporary,expectedID:expectedID)
-          } else if kind=="raw" {
-            let imported=try await store.importFile(at:temporary,expectedID:expectedID)
-            guard let parsed=UUID(uuidString:imported.deletingPathExtension().deletingPathExtension().lastPathComponent) else {
+            id = try await store.importJournal(at: temporary, expectedID: expectedID)
+          } else if kind == "raw" {
+            let imported = try await store.importFile(at: temporary, expectedID: expectedID)
+            guard
+              let parsed = UUID(
+                uuidString: imported.deletingPathExtension().deletingPathExtension()
+                  .lastPathComponent)
+            else {
               throw RecordingStore.StoreError.identityMismatch
             }
-            id=parsed
-          } else {throw RecordingStore.StoreError.unsupportedSchema}
-          let complete=try await store.isRecordingComplete(id:id)
-          if complete,WCSession.default.activationState == .activated {
-            var ack:[String:Any]=["kind":"recordingAcknowledged","recordingID":id.uuidString]
-            if let digest=try await store.journalDigest(recordingID:id) {ack["journalSHA256"]=digest}
+            id = parsed
+          } else {
+            throw RecordingStore.StoreError.unsupportedSchema
+          }
+          let complete = try await store.isRecordingComplete(id: id)
+          if complete, WCSession.default.activationState == .activated {
+            var ack: [String: Any] = [
+              "kind": "recordingAcknowledged", "recordingID": id.uuidString,
+            ]
+            if let digest = try await store.journalDigest(recordingID: id) {
+              ack["journalSHA256"] = digest
+            }
             WCSession.default.transferUserInfo(ack)
           }
           receivedCount += 1
-          status=complete ? "Session safely received":"Waiting for session details"
+          status = complete ? "Session safely received" : "Waiting for session details"
           onReceive?()
         } catch RecordingStore.StoreError.deleted {
-          if let declaredID,WCSession.default.activationState == .activated {
-            WCSession.default.transferUserInfo(["kind":"recordingRejectedDeleted","recordingID":declaredID])
+          if let declaredID, WCSession.default.activationState == .activated {
+            WCSession.default.transferUserInfo([
+              "kind": "recordingRejectedDeleted", "recordingID": declaredID,
+            ])
           }
-          status="A deleted iPhone copy was not restored";onReceive?()
-        } catch {status="Import failed: \(error.localizedDescription)"}
+          status = "A deleted iPhone copy was not restored"
+          onReceive?()
+        } catch { status = "Import failed: \(error.localizedDescription)" }
       }
     }
     nonisolated public func session(
       _ session: WCSession, didReceiveUserInfo userInfo: [String: Any]
     ) {
-      guard let kind=userInfo["kind"] as? String,
-        ["recordingAcknowledged","recordingRejectedDeleted"].contains(kind),
-        let raw=userInfo["recordingID"] as? String,let id=UUID(uuidString:raw) else {return}
-      let digest=userInfo["journalSHA256"] as? String
+      guard let kind = userInfo["kind"] as? String,
+        ["recordingAcknowledged", "recordingRejectedDeleted"].contains(kind),
+        let raw = userInfo["recordingID"] as? String, let id = UUID(uuidString: raw)
+      else { return }
+      let digest = userInfo["journalSHA256"] as? String
       Task { @MainActor in
         do {
-          if kind=="recordingRejectedDeleted" {
-            try await store.acknowledgeTransfer(id:id)
-            try await store.acknowledgeDeletedReceipt(id:id)
-            status="iPhone deletion respected. Watch copy kept locally."
-          } else if try await store.acknowledgeEvidence(id:id,journalSHA256:digest) {
-            status="Raw recording and session details saved on iPhone"
-          } else {status="Older acknowledgement ignored; latest details still pending"}
+          if kind == "recordingRejectedDeleted" {
+            try await store.acknowledgeTransfer(id: id)
+            try await store.acknowledgeDeletedReceipt(id: id)
+            status = "iPhone deletion respected. Watch copy kept locally."
+          } else if try await store.acknowledgeEvidence(id: id, journalSHA256: digest) {
+            status = "Raw recording and session details saved on iPhone"
+          } else {
+            status = "Older acknowledgement ignored; latest details still pending"
+          }
           onReceive?()
-        } catch {status="Acknowledgement could not be saved. Retry remains available."}
+        } catch { status = "Acknowledgement could not be saved. Retry remains available." }
       }
     }
     nonisolated public func session(
@@ -191,11 +220,15 @@ import LIFTRPersistence
       let message =
         error.map { "Transfer failed: \($0.localizedDescription). Retry from settings." }
         ?? "Delivered. Waiting for iPhone import confirmation."
-      let id=fileTransfer.file.metadata?["recordingID"] as? String
+      let id = fileTransfer.file.metadata?["recordingID"] as? String
       Task { @MainActor in
-        if let raw=id,let id=UUID(uuidString:raw),
-          let pending=try? await store.pendingTransfers(),!pending.contains(where:{$0.id==id}) {return}
-        self.status=message
+        if let raw = id, let id = UUID(uuidString: raw),
+          let pending = try? await store.pendingTransfers(),
+          !pending.contains(where: { $0.id == id })
+        {
+          return
+        }
+        self.status = message
       }
     }
     #if os(iOS)

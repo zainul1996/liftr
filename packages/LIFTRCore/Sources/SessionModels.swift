@@ -21,19 +21,26 @@ public struct SessionInformation: Codable, Equatable, Sendable {
   public var detectorConfiguration: [String: Double]?
   public var crownOrientation: String?
   public var sensorAvailability: [String: String]?
-  public init(title: String? = nil, timeZoneIdentifier: String = TimeZone.current.identifier,
+  public init(
+    title: String? = nil, timeZoneIdentifier: String = TimeZone.current.identifier,
     startedMonotonicTimestamp: TimeInterval? = nil, endedMonotonicTimestamp: TimeInterval? = nil,
     appVersion: String = "0.2.0", detectorVersion: String? = nil,
     taxonomySnapshot: [ExerciseDefinition] = ExerciseLibrary.all, pilotEnabled: Bool = true,
     synthetic: Bool = false, detectorConfiguration: [String: Double]? = nil,
-    crownOrientation: String? = nil, sensorAvailability: [String: String]? = nil) {
-    self.title = title; self.timeZoneIdentifier = timeZoneIdentifier
+    crownOrientation: String? = nil, sensorAvailability: [String: String]? = nil
+  ) {
+    self.title = title
+    self.timeZoneIdentifier = timeZoneIdentifier
     self.startedMonotonicTimestamp = startedMonotonicTimestamp
-    self.endedMonotonicTimestamp = endedMonotonicTimestamp; self.appVersion = appVersion
-    self.detectorVersion = detectorVersion; self.taxonomySnapshot = taxonomySnapshot
-    self.pilotEnabled = pilotEnabled; self.synthetic = synthetic
-    self.detectorConfiguration=detectorConfiguration; self.crownOrientation=crownOrientation
-    self.sensorAvailability=sensorAvailability
+    self.endedMonotonicTimestamp = endedMonotonicTimestamp
+    self.appVersion = appVersion
+    self.detectorVersion = detectorVersion
+    self.taxonomySnapshot = taxonomySnapshot
+    self.pilotEnabled = pilotEnabled
+    self.synthetic = synthetic
+    self.detectorConfiguration = detectorConfiguration
+    self.crownOrientation = crownOrientation
+    self.sensorAvailability = sensorAvailability
   }
 }
 
@@ -50,21 +57,28 @@ public struct ExperimentalProposal: Codable, Identifiable, Equatable, Sendable {
   public var evidence: String
   public var lowMotion: Bool
   public var candidateProvenance: ProposalCandidateProvenance?
-  public init(id: UUID = UUID(), startTimestamp: TimeInterval, endTimestamp: TimeInterval,
+  public init(
+    id: UUID = UUID(), startTimestamp: TimeInterval, endTimestamp: TimeInterval,
     estimatedReps: Int? = nil, candidateExerciseIDs: [String] = [],
     methodVersion: String, evidence: String, lowMotion: Bool = false,
-    candidateProvenance: ProposalCandidateProvenance? = .unknown) {
-    self.id=id; self.startTimestamp=startTimestamp; self.endTimestamp=endTimestamp
-    self.estimatedReps=estimatedReps; self.candidateExerciseIDs=candidateExerciseIDs
-    self.methodVersion=methodVersion; self.evidence=evidence; self.lowMotion=lowMotion
-    self.candidateProvenance=candidateProvenance
+    candidateProvenance: ProposalCandidateProvenance? = .unknown
+  ) {
+    self.id = id
+    self.startTimestamp = startTimestamp
+    self.endTimestamp = endTimestamp
+    self.estimatedReps = estimatedReps
+    self.candidateExerciseIDs = candidateExerciseIDs
+    self.methodVersion = methodVersion
+    self.evidence = evidence
+    self.lowMotion = lowMotion
+    self.candidateProvenance = candidateProvenance
   }
 }
 
 public enum SessionEventKind: String, Codable, Sendable {
   case sessionStarted, manualSetStarted, manualSetEnded, proposalCreated
   case proposalConfirmed, proposalRejected, annotationCorrected, exerciseContextChanged
-  case sessionEnded, sessionRenamed, note
+  case sessionEnded, sessionRenamed, proposalCancelled, proposalContinued, note
 }
 
 /// Append-only evidence. Predictions never become human labels without a separate action.
@@ -81,15 +95,27 @@ public struct SessionEvent: Codable, Identifiable, Equatable, Sendable {
   public var exerciseID: String?
   public var title: String?
   public var note: String?
-  public init(id: UUID = UUID(), recordingID: UUID, sessionID: UUID,
+  public var relatedProposalID: UUID?
+  public init(
+    id: UUID = UUID(), recordingID: UUID, sessionID: UUID,
     createdAt: Date = Date(), monotonicTimestamp: TimeInterval? = nil,
     kind: SessionEventKind, origin: String = "unknown", annotation: SetAnnotation? = nil,
     proposal: ExperimentalProposal? = nil, exerciseID: String? = nil, title: String? = nil,
-    note: String? = nil) {
-    self.id=id; self.recordingID=recordingID; self.sessionID=sessionID
-    self.createdAt=createdAt; self.monotonicTimestamp=monotonicTimestamp; self.kind=kind
-    self.origin=origin; self.annotation=annotation; self.proposal=proposal
-    self.exerciseID=exerciseID; self.title=title; self.note=note
+    note: String? = nil, relatedProposalID: UUID? = nil
+  ) {
+    self.id = id
+    self.recordingID = recordingID
+    self.sessionID = sessionID
+    self.createdAt = createdAt
+    self.monotonicTimestamp = monotonicTimestamp
+    self.kind = kind
+    self.origin = origin
+    self.annotation = annotation
+    self.proposal = proposal
+    self.relatedProposalID = relatedProposalID
+    self.exerciseID = exerciseID
+    self.title = title
+    self.note = note
   }
 }
 
@@ -103,11 +129,18 @@ public struct SessionSummary: Identifiable, Equatable, Sendable {
   public var pendingTransferCount: Int
   public var hasInterruptedRecording: Bool
   public var duration: TimeInterval { max(0, (endedAt ?? startedAt).timeIntervalSince(startedAt)) }
-  public init(id: UUID, title: String, startedAt: Date, endedAt: Date?, recordingIDs: [UUID],
-    setCount: Int, pendingTransferCount: Int, hasInterruptedRecording: Bool) {
-    self.id=id; self.title=title; self.startedAt=startedAt; self.endedAt=endedAt
-    self.recordingIDs=recordingIDs; self.setCount=setCount
-    self.pendingTransferCount=pendingTransferCount; self.hasInterruptedRecording=hasInterruptedRecording
+  public init(
+    id: UUID, title: String, startedAt: Date, endedAt: Date?, recordingIDs: [UUID],
+    setCount: Int, pendingTransferCount: Int, hasInterruptedRecording: Bool
+  ) {
+    self.id = id
+    self.title = title
+    self.startedAt = startedAt
+    self.endedAt = endedAt
+    self.recordingIDs = recordingIDs
+    self.setCount = setCount
+    self.pendingTransferCount = pendingTransferCount
+    self.hasInterruptedRecording = hasInterruptedRecording
   }
 }
 
@@ -116,8 +149,9 @@ public struct PreviewSample: Codable, Equatable, Sendable {
   public var accelerationMagnitude: Double
   public var rotationMagnitude: Double
   public init(timestamp: TimeInterval, accelerationMagnitude: Double, rotationMagnitude: Double) {
-    self.timestamp=timestamp; self.accelerationMagnitude=accelerationMagnitude
-    self.rotationMagnitude=rotationMagnitude
+    self.timestamp = timestamp
+    self.accelerationMagnitude = accelerationMagnitude
+    self.rotationMagnitude = rotationMagnitude
   }
 }
 public struct RecordingPreview: Codable, Sendable {
@@ -128,32 +162,47 @@ public struct RecordingPreview: Codable, Sendable {
   public var lastTimestamp: TimeInterval?
   public var largestGap: TimeInterval
   public var waveform: [PreviewSample]
-  public var duration: TimeInterval { max(0,(lastTimestamp ?? 0)-(firstTimestamp ?? 0)) }
-  public var measuredHz: Double? { duration > 0 ? Double(max(0,sampleCount-1))/duration : nil }
-  public init(metadata: RecordingMetadata, annotations: [SetAnnotation], sampleCount: Int,
+  public var duration: TimeInterval { max(0, (lastTimestamp ?? 0) - (firstTimestamp ?? 0)) }
+  public var measuredHz: Double? { duration > 0 ? Double(max(0, sampleCount - 1)) / duration : nil }
+  public init(
+    metadata: RecordingMetadata, annotations: [SetAnnotation], sampleCount: Int,
     firstTimestamp: TimeInterval?, lastTimestamp: TimeInterval?, largestGap: TimeInterval,
-    waveform: [PreviewSample]) {
-    self.metadata=metadata; self.annotations=annotations; self.sampleCount=sampleCount
-    self.firstTimestamp=firstTimestamp; self.lastTimestamp=lastTimestamp
-    self.largestGap=largestGap; self.waveform=waveform
+    waveform: [PreviewSample]
+  ) {
+    self.metadata = metadata
+    self.annotations = annotations
+    self.sampleCount = sampleCount
+    self.firstTimestamp = firstTimestamp
+    self.lastTimestamp = lastTimestamp
+    self.largestGap = largestGap
+    self.waveform = waveform
   }
 }
 
 public enum SessionEventReducer {
-  public static func annotations(original: [SetAnnotation], events: [SessionEvent]) -> [SetAnnotation] {
+  public static func annotations(original: [SetAnnotation], events: [SessionEvent])
+    -> [SetAnnotation]
+  {
     reduce(original: original, events: events).annotations
   }
-  public static func reduce(original: [SetAnnotation], events: [SessionEvent]) -> AnnotationReductionResult {
-    var values: [UUID: SetAnnotation]=[:]
-    var duplicates: [UUID]=[]
+  public static func reduce(original: [SetAnnotation], events: [SessionEvent])
+    -> AnnotationReductionResult
+  {
+    var values: [UUID: SetAnnotation] = [:]
+    var duplicates: [UUID] = []
     for item in original {
-      if values[item.id] != nil { duplicates.append(item.id) } else { values[item.id]=item }
+      if values[item.id] != nil { duplicates.append(item.id) } else { values[item.id] = item }
     }
     for event in events {
-      if [.manualSetEnded,.proposalConfirmed,.annotationCorrected].contains(event.kind),
-         let annotation=event.annotation { values[annotation.id]=annotation }
+      if [.manualSetEnded, .proposalConfirmed, .annotationCorrected].contains(event.kind),
+        let annotation = event.annotation
+      {
+        values[annotation.id] = annotation
+      }
     }
-    return .init(annotations: values.values.sorted { $0.startTimestamp < $1.startTimestamp }, duplicateOriginalIDs: duplicates)
+    return .init(
+      annotations: values.values.sorted { $0.startTimestamp < $1.startTimestamp },
+      duplicateOriginalIDs: duplicates)
   }
 }
 public struct AnnotationReductionResult: Sendable {
@@ -166,6 +215,9 @@ public struct SessionJournal: Codable, Sendable {
   public var events: [SessionEvent]
   public var rawSHA256: String?
   public init(metadata: RecordingMetadata, events: [SessionEvent], rawSHA256: String? = nil) {
-    schemaVersion=2; self.metadata=metadata; self.events=events; self.rawSHA256=rawSHA256
+    schemaVersion = 2
+    self.metadata = metadata
+    self.events = events
+    self.rawSHA256 = rawSHA256
   }
 }
