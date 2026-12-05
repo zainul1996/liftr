@@ -30,13 +30,18 @@ final class LIFTRWatchUITests: XCTestCase {
           return
         }
       }
-      let above = element.exists && element.frame.midY < app.frame.minY + app.frame.height * 0.25
-      app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: above ? 0.46 : 0.66))
-        .press(
-          forDuration: 0.1,
-          thenDragTo: app.coordinate(
-            withNormalizedOffset: CGVector(dx: 0.5, dy: above ? 0.60 : 0.52)), withVelocity: .slow,
-          thenHoldForDuration: 0.15)
+      let frame = element.exists ? element.frame : .zero
+      let above = element.exists && frame.midY < app.frame.minY + app.frame.height * 0.25
+      let far = !element.exists || frame.minY > app.frame.maxY + 40 || frame.maxY < 0
+      app.coordinate(
+        withNormalizedOffset: CGVector(dx: 0.5, dy: above ? 0.40 : (far ? 0.76 : 0.66))
+      )
+      .press(
+        forDuration: 0.1,
+        thenDragTo: app.coordinate(
+          withNormalizedOffset: CGVector(dx: 0.5, dy: above ? 0.72 : (far ? 0.46 : 0.52))),
+        withVelocity: .slow,
+        thenHoldForDuration: 0.15)
     }
     XCTAssertTrue(element.isHittable, app.debugDescription)
   }
