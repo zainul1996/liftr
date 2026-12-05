@@ -700,6 +700,7 @@ final class RecordingController: ObservableObject {
         note:
           "\(dropped) analysis samples skipped. Raw capture continues; automatic count continuity invalidated."
       )
+      guard self.metadata?.id == metadata.id, !continuousCaptureStopped else { return }
       if automaticReview && !labelsLockedForSaveRetry {
         pendingProposal = nil
         phase = setStartTimestamp == nil ? .rest : .recording
@@ -737,6 +738,7 @@ final class RecordingController: ObservableObject {
               "Estimated motion boundaries and count, not human labels. Candidate exercise names, if any, come only from disclosed context."
           )
         } catch {
+          guard self.metadata?.id == metadata.id, !continuousCaptureStopped else { continue }
           errorMessage =
             "A proposal could not be journalled. Raw capture continues. \(error.localizedDescription)"
           continue
@@ -811,6 +813,7 @@ final class RecordingController: ObservableObject {
           note:
             "Superseded by resumed/new motion or walking context. Original proposal remains in journal. This is not a human rejection or negative label."
         )
+        guard self.metadata?.id == metadata.id, !continuousCaptureStopped else { continue }
         if pendingProposal?.id == id, automaticReview, !labelsLockedForSaveRetry, actualReps == 0 {
           pendingProposal = nil
           setEndTimestamp = nil
@@ -822,6 +825,7 @@ final class RecordingController: ObservableObject {
           note:
             "Sensor gap invalidated automatic episode continuity. No repetitions are inferred across missing samples."
         )
+        guard self.metadata?.id == metadata.id, !continuousCaptureStopped else { continue }
         if automaticReview && !labelsLockedForSaveRetry {
           pendingProposal = nil
           phase = setStartTimestamp == nil ? .rest : .recording
