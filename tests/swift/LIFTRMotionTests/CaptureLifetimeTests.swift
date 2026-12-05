@@ -39,4 +39,21 @@ final class CaptureLifetimeTests: XCTestCase {
     XCTAssertEqual(saved.samples.map(\.timestamp), [200, 200.02])
     XCTAssertEqual(saved.metadata.id, second.id)
   }
+
+  func testRejectedSamplesAreNotReportedAsAcceptedToDetector() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let capture = MotionCapture()
+    let first = metadata()
+    let token = try capture.start(directory: directory, metadata: first)
+    XCTAssertNotNil(try capture.append(sample(100), token: token))
+    XCTAssertNil(try capture.append(sample(100), token: token))
+    XCTAssertNil(try capture.append(sample(.nan), token: token))
+    XCTAssertNotNil(try capture.append(sample(100.02), token: token))
+    XCTAssertEqual(capture.stop().sampleCount, 2)
+    XCTAssertEqual(capture.snapshot().rejectedSamples, 2)
+    let url = try capture.finish(metadata: first, annotations: [])
+    let saved = try RecordingJSON.decoder().decode(Recording.self, from: Data(contentsOf: url))
+    XCTAssertEqual(saved.samples.map(\.timestamp), [100, 100.02])
+  }
 }

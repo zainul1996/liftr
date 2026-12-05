@@ -147,4 +147,32 @@ final class RecordingWriterTests: XCTestCase {
     XCTAssertLessThan(recording.samples.first!.timestamp, recording.annotations[0].startTimestamp)
     XCTAssertGreaterThan(recording.samples.last!.timestamp, recording.annotations[0].endTimestamp)
   }
+  func testFinalizedImportCleanupRemovesOnlyMatchingStaleCaptureSidecars() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let metadata = metadata()
+    let writer = try StreamingRecordingWriter(directory: directory, metadata: metadata)
+    try writer.append(sample(10))
+    try writer.append(sample(10.02))
+    try writer.checkpoint(annotations: [])
+    let draft = try Data(contentsOf: writer.draftMetadataURL)
+    let partial = try Data(contentsOf: writer.partialURL)
+    let final = try writer.finish(metadata: metadata, annotations: [])
+    // Simulate a crash after final rename, before redundant sidecar cleanup.
+    try draft.write(to: writer.draftMetadataURL)
+    try partial.write(to: writer.partialURL)
+    try Data("[]".utf8).write(to: writer.annotationCheckpointURL)
+    let journal = directory.appendingPathComponent(metadata.id.uuidString + ".events.jsonl")
+    let other = directory.appendingPathComponent(UUID().uuidString + ".partial")
+    try Data("preserved event evidence".utf8).write(to: journal)
+    try Data("other capture".utf8).write(to: other)
+    try DraftRecovery.removeStaleSidecars(recordingID: metadata.id, directory: directory)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: final.path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: journal.path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: other.path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: writer.draftMetadataURL.path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: writer.partialURL.path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: writer.annotationCheckpointURL.path))
+  }
+
 }

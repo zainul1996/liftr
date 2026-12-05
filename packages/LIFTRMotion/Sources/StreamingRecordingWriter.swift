@@ -55,7 +55,9 @@ public final class StreamingRecordingWriter {
   }
 
   public func checkpoint(annotations: [SetAnnotation]) throws {
-    guard !finished else { throw WriterError.closed }
+    guard !finished, let handle else { throw WriterError.closed }
+    // A durable label must never get ahead of raw bytes still only in the file buffer.
+    try handle.synchronize()
     try RecordingJSON.encoder().encode(annotations).write(
       to: annotationCheckpointURL, options: .atomic)
   }

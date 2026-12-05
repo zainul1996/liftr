@@ -10,6 +10,18 @@ public struct RecoveredDraft: Sendable {
 
 /// Replays complete sample lines in small chunks. A truncated final write is excluded.
 public enum DraftRecovery {
+  /// Call only after a finalized file with this ID was durably imported.
+  /// A crash after atomic final rename may leave these redundant capture sidecars.
+  /// Journals, final files and other recording IDs are deliberately excluded.
+  public static func removeStaleSidecars(recordingID: UUID, directory: URL) throws {
+    for suffix in ["partial", "draft.json", "annotations.json", "partial.finishing"] {
+      let file = directory.appendingPathComponent(recordingID.uuidString + "." + suffix)
+      if FileManager.default.fileExists(atPath: file.path) {
+        try FileManager.default.removeItem(at: file)
+      }
+    }
+  }
+
   public static func recover(metadataURL: URL, outputDirectory: URL) throws -> RecoveredDraft {
     var metadata = try RecordingJSON.decoder().decode(
       RecordingMetadata.self, from: Data(contentsOf: metadataURL))
@@ -62,7 +74,9 @@ public enum DraftRecovery {
         throw RecoveryError.noSamples
       }
       // Wall time is approximate after a crash. Raw monotonic sample boundaries stay exact.
-      metadata.endedAt = metadata.startedAt.addingTimeInterval(max(0, end - start))
+      let anchor = metadata.sessionInfo?.startedMonotonicTimestamp ?? start
+      metadata.endedAt = metadata.startedAt.addingTimeInterval(max(0, end - anchor))
+      metadata.sessionInfo?.endedMonotonicTimestamp = end
       let checkpointURL = base.appendingPathExtension("annotations.json")
       let savedAnnotations: [SetAnnotation]
       if FileManager.default.fileExists(atPath: checkpointURL.path) {
@@ -75,7 +89,7 @@ public enum DraftRecovery {
         metadata.mode == .continuous
         ? savedAnnotations.filter {
           $0.startTimestamp >= start && $0.endTimestamp <= end
-            && $0.endTimestamp >= $0.startTimestamp
+            && $0.endTimestamp > $0.startTimestamp
         }
         : (metadata.exerciseID.map {
           [

@@ -8,208 +8,279 @@ final class LIFTRWatchUITests: XCTestCase {
     app.launchArguments = ["--liftr-ui-testing"]
     app.launchEnvironment = [
       "LIFTR_UI_TESTING": "1", "LIFTR_UI_TEST_RESET": "1", "LIFTR_UI_TEST_FIXTURE": fixture,
-    ].merging(extra) { _, new in new }
+    ]
+    .merging(extra) { _, value in value }
     app.launch()
     XCTAssertTrue(app.buttons["watch.start"].waitForExistence(timeout: 10), app.debugDescription)
-    XCTAssertTrue(app.buttons["watch.start"].isHittable, "Start Workout must be visible")
     XCTAssertTrue(
-      app.frame.contains(app.buttons["watch.start"].frame), "Start must fit the viewport")
+      app.frame.contains(app.buttons["watch.start"].frame), "Start must fit the compact viewport")
     return app
   }
-  private func capture(_ title: String, app: XCUIApplication) {
-    let image = XCTAttachment(screenshot: app.screenshot())
-    image.name = title
-    image.lifetime = .keepAlways
-    add(image)
+  private func capture(_ name: String, _ app: XCUIApplication) {
+    let attachment = XCTAttachment(screenshot: app.screenshot())
+    attachment.name = name
+    attachment.lifetime = .keepAlways
+    add(attachment)
   }
-  private func reveal(_ element: XCUIElement, app: XCUIApplication) {
+  private func reveal(_ element: XCUIElement, _ app: XCUIApplication) {
     for _ in 0..<12 {
-      if element.isHittable { return }
-      if element.exists && element.frame.midY < app.frame.minY + app.frame.height * 0.2 {
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
-          .press(
-            forDuration: 0.05,
-            thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72)))
-      } else {
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
-          .press(
-            forDuration: 0.05,
-            thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)))
-      }
+      if element.isHittable && app.frame.contains(element.frame) { return }
+      let above = element.exists && element.frame.midY < app.frame.minY + app.frame.height * 0.25
+      app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: above ? 0.46 : 0.66))
+        .press(
+          forDuration: 0.1,
+          thenDragTo: app.coordinate(
+            withNormalizedOffset: CGVector(dx: 0.5, dy: above ? 0.60 : 0.52)), withVelocity: .slow,
+          thenHoldForDuration: 0.15)
     }
     XCTAssertTrue(element.isHittable, app.debugDescription)
   }
-  func testHomeAndExerciseSelection() {
-    let app = launch()
-    app.buttons["watch.exercise"].tap()
-    let curl = app.buttons["exercise.dumbbell_bicep_curl"]
-    reveal(curl, app: app)
-    curl.tap()
-    XCTAssertTrue(app.buttons["watch.start"].waitForExistence(timeout: 5))
-    XCTAssertTrue(app.staticTexts["Dumbbell Bicep Curl"].exists)
-    capture("Synthetic exercise selection", app: app)
+  private func choose(_ id: String = "machine_chest_press", app: XCUIApplication) {
+    let chooser = app.buttons["watch.exercise"]
+    reveal(chooser, app)
+    chooser.tap()
+    let option = app.buttons["exercise." + id]
+    reveal(option, app)
+    option.tap()
   }
-  func testSyntheticSetSaveRestAndRetainedExercise() {
-    let app = launch()
+  private func start(_ app: XCUIApplication) {
     app.buttons["watch.start"].tap()
+    XCTAssertTrue(app.buttons["watch.startSet"].waitForExistence(timeout: 10), app.debugDescription)
+    XCTAssertTrue(
+      app.frame.contains(app.buttons["watch.startSet"].frame), "Start set must fit compact Watch")
+  }
+  private func manualSet(_ app: XCUIApplication) {
+    if !app.buttons["watch.endSet"].exists {
+      let start = app.buttons["watch.startSet"]
+      reveal(start, app)
+      start.tap()
+    }
     XCTAssertTrue(app.buttons["watch.endSet"].waitForExistence(timeout: 5), app.debugDescription)
-    capture("Synthetic motion recording", app: app)
     XCTAssertTrue(
-      app.buttons["watch.endSet"].isHittable, "End Set must be visible without scrolling")
-    XCTAssertTrue(
-      app.frame.contains(app.buttons["watch.endSet"].frame), "End Set must fit the viewport")
+      app.frame.contains(app.buttons["watch.endSet"].frame), "Done must fit compact Watch")
+  }
+  private func done(_ app: XCUIApplication) {
     app.buttons["watch.endSet"].tap()
-    XCTAssertTrue(app.staticTexts["Save set"].waitForExistence(timeout: 5))
-    capture("Synthetic rep and weight entry", app: app)
-    let reps = app.staticTexts["watch.reps"]
-    XCTAssertTrue(reps.exists, app.debugDescription)
-    reps.buttons["Add"].tap()
-    reps.buttons["Add"].tap()
-    let weight = app.staticTexts["watch.weight"]
-    reveal(weight, app: app)
-    weight.buttons["Add"].tap()
-    let save = app.buttons["watch.save"]
-    reveal(save, app: app)
-    XCTAssertTrue(save.isEnabled)
+    XCTAssertTrue(app.buttons["watch.repsEntry"].waitForExistence(timeout: 5), app.debugDescription)
+  }
+  private func saveUnknown(_ app: XCUIApplication) {
+    let save = app.buttons["watch.saveUnknown"]
+    reveal(save, app)
     save.tap()
-    XCTAssertTrue(app.buttons["watch.start"].waitForExistence(timeout: 5), app.debugDescription)
-    XCTAssertTrue(
-      app.frame.contains(app.buttons["watch.start"].frame), "Rest should reopen at the top")
-    capture("Saved synthetic set and rest", app: app)
-    XCTAssertTrue(app.staticTexts["Machine Chest Press"].exists)
-    reveal(app.buttons["watch.recordings"], app: app)
-    app.buttons["watch.recordings"].tap()
-    XCTAssertTrue(
-      app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "2 reps")).firstMatch
-        .waitForExistence(timeout: 5), app.debugDescription)
-    capture("Saved synthetic recording history", app: app)
+    XCTAssertTrue(app.buttons["watch.startSet"].waitForExistence(timeout: 5), app.debugDescription)
   }
-  func testMotionUnavailablePreservesReadyState() {
-    let app = launch(extra: ["LIFTR_UI_TEST_MOTION_FAILURE": "1"])
-    app.buttons["watch.start"].tap()
-    XCTAssertTrue(
-      app.staticTexts["Recording notice"].firstMatch.waitForExistence(timeout: 5),
-      app.debugDescription)
-    capture("Synthetic motion failure", app: app)
-    app.buttons["OK"].tap()
-    XCTAssertTrue(app.buttons["watch.start"].exists)
-    XCTAssertEqual(app.buttons["watch.start"].label, "Start Workout")
+  private func endSession(_ app: XCUIApplication) {
+    let end = app.buttons["watch.endWorkout"]
+    reveal(end, app)
+    end.tap()
+    let confirm = app.buttons["watch.confirmEnd"]
+    XCTAssertTrue(confirm.waitForExistence(timeout: 5), app.debugDescription)
+    reveal(confirm, app)
+    confirm.tap()
   }
-  func testDeniedWorkoutPreservesReadyState() {
-    let app = launch(extra: ["LIFTR_UI_TEST_WORKOUT_FAILURE": "1"])
-    app.buttons["watch.start"].tap()
-    XCTAssertTrue(
-      app.staticTexts["Recording notice"].firstMatch.waitForExistence(timeout: 5),
-      app.debugDescription)
-    app.buttons["OK"].tap()
-    XCTAssertTrue(app.buttons["watch.start"].exists)
-    XCTAssertEqual(app.buttons["watch.start"].label, "Start Workout")
-  }
-  func testDraftStorageFailurePreservesReadyState() {
-    let app = launch(extra: ["LIFTR_UI_TEST_DRAFT_STORAGE_FAILURE": "1"])
-    app.buttons["watch.start"].tap()
-    XCTAssertTrue(
-      app.staticTexts["Recording notice"].firstMatch.waitForExistence(timeout: 5),
-      app.debugDescription)
-    app.buttons["OK"].tap()
-    XCTAssertTrue(app.buttons["watch.start"].exists)
-    XCTAssertEqual(app.buttons["watch.start"].label, "Start Workout")
-  }
-  func testFailedRecoveryPreservesOriginalWithoutAccumulatingScratch() {
-    let app = launch(fixture: "failed-draft")
-    for _ in 0..<2 {
-      let recover = app.buttons["watch.recover"]
-      reveal(recover, app: app)
-      recover.tap()
-      XCTAssertTrue(
-        app.staticTexts["Recording notice"].firstMatch.waitForExistence(timeout: 5),
-        app.debugDescription)
-      capture("Failed recovery preserves original", app: app)
-      app.buttons["OK"].tap()
-    }
-  }
-  private func backToTop(_ app: XCUIApplication) {
-    for _ in 0..<12 {
-      if app.buttons["watch.start"].isHittable { return }
-      app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
-        .press(
-          forDuration: 0.05,
-          thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72)))
-    }
-  }
-  private func recordAndSaveSet(_ app: XCUIApplication) {
-    backToTop(app)
-    app.buttons["watch.start"].tap()
-    XCTAssertTrue(app.buttons["watch.endSet"].waitForExistence(timeout: 5))
-    // The live synthetic timer supplies samples while the runner resolves the view.
-    capture("Synthetic set active", app: app)
-    XCTAssertTrue(
-      app.frame.contains(app.buttons["watch.endSet"].frame), "End Set must fit the viewport")
-    app.buttons["watch.endSet"].tap()
-    XCTAssertTrue(app.staticTexts["watch.reps"].waitForExistence(timeout: 5))
-    app.staticTexts["watch.reps"].buttons["Add"].tap()
-    let save = app.buttons["watch.save"]
-    reveal(save, app: app)
-    save.tap()
-    XCTAssertTrue(app.buttons["watch.start"].waitForExistence(timeout: 5))
-  }
-  func testConsecutiveSetsKeepSessionAndNewWorkoutStartsAnother() {
+  func testSessionManualLabelRestRawContinuityAndFinish() {
     let app = launch()
-    recordAndSaveSet(app)
-    recordAndSaveSet(app)
-    reveal(app.buttons["watch.endWorkout"], app: app)
-    app.buttons["watch.endWorkout"].tap()
-    XCTAssertTrue(app.buttons["watch.start"].waitForExistence(timeout: 5))
-    recordAndSaveSet(app)
-    reveal(app.buttons["watch.recordings"], app: app)
-    XCTAssertEqual(app.buttons["watch.recordings"].label, "Recordings · 3")
-    app.buttons["watch.recordings"].tap()
-    capture("Three saved synthetic sets for session identity inspection", app: app)
-  }
-  func testContinuousCapturePreservesRestAndSetMarkers() {
-    let app = launch(fixture: "failed-draft")
-    let continuous = app.switches["watch.continuous"]
-    reveal(continuous, app: app)
-    continuous.tap()
-    backToTop(app)
-    app.buttons["watch.start"].tap()
-    XCTAssertTrue(
-      app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Continuous capture'"))
-        .firstMatch.waitForExistence(timeout: 5))
-    let recover = app.buttons["watch.recover"]
-    reveal(recover, app: app)
+    capture("Synthetic compact session home", app)
+    start(app)
+    choose(app: app)
+    manualSet(app)
+    capture("Synthetic compact manual set with Done", app)
+    done(app)
     XCTAssertFalse(
-      recover.isEnabled, "An active continuous stream must never be recovered or deleted")
-    recordAndSaveSet(app)
-    recordAndSaveSet(app)
-    capture("Continuous synthetic rest with two labelled intervals", app: app)
-    reveal(app.buttons["watch.endWorkout"], app: app)
-    app.buttons["watch.endWorkout"].tap()
-    XCTAssertTrue(app.buttons["watch.start"].waitForExistence(timeout: 5))
-    reveal(app.buttons["watch.recordings"], app: app)
-    XCTAssertEqual(app.buttons["watch.recordings"].label, "Recordings · 1")
-    app.buttons["watch.recordings"].tap()
-    capture("Saved continuous synthetic capture", app: app)
+      app.buttons["watch.save"].exists, "Unknown default must not become an actual count")
+    app.buttons["watch.repsEntry"].tap()
+    app.buttons["watch.repsQuick.10"].tap()
+    let weight = app.buttons["watch.weight"]
+    reveal(weight, app)
+    weight.tap()
+    app.buttons["watch.weightQuick.20"].tap()
+    capture("Synthetic explicit actual label entry", app)
+    let save = app.buttons["watch.save"]
+    reveal(save, app)
+    save.tap()
+    XCTAssertTrue(app.buttons["watch.startSet"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.frame.contains(app.buttons["watch.startSet"].frame))
+    capture("Synthetic rest with session timer", app)
+    manualSet(app)
+    done(app)
+    saveUnknown(app)
+    endSession(app)
+    XCTAssertTrue(app.buttons["watch.start"].waitForExistence(timeout: 10), app.debugDescription)
+    capture("Synthetic session finished", app)
   }
-  func testSavedCopyDeletionRequiresConfirmation() {
+  func testProactivePromptCanFinishManualSetWithoutDoneAndNeedsConfirmation() {
+    let app = launch(extra: ["LIFTR_UI_TEST_PATTERN": "proposal"])
+    start(app)
+    choose(app: app)
+    manualSet(app)
+    XCTAssertTrue(
+      app.staticTexts["Set finished?"].waitForExistence(timeout: 30), app.debugDescription)
+    XCTAssertFalse(app.buttons["watch.endSet"].exists)
+    XCTAssertFalse(app.buttons["watch.save"].exists)
+    capture("Synthetic proactive prompt before manual Done", app)
+    app.buttons["watch.repsEntry"].tap()
+    let estimate = app.buttons["watch.useEstimate"]
+    reveal(estimate, app)
+    estimate.tap()
+    let save = app.buttons["watch.save"]
+    reveal(save, app)
+    save.tap()
+    XCTAssertTrue(app.buttons["watch.startSet"].waitForExistence(timeout: 5))
+    endSession(app)
+    XCTAssertTrue(app.buttons["watch.start"].waitForExistence(timeout: 10))
+  }
+  func testSavedManualSetDoesNotReopenDelayedPromptAndNextSetCanPrompt() {
+    let app = launch(extra: ["LIFTR_UI_TEST_PATTERN": "proposalTwice"])
+    start(app)
+    choose(app: app)
+    manualSet(app)
+    // Keep a manual interval through part of the first synthetic bout, then save before
+    // the detector end delay. These times describe the fixture, never real rep labels.
+    let early = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "exists == true"), object: app.staticTexts["Set finished?"])
+    early.isInverted = true
+    wait(for: [early], timeout: 10)
+    done(app)
+    saveUnknown(app)
+    let duplicate = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "exists == true"), object: app.staticTexts["Set finished?"])
+    duplicate.isInverted = true
+    wait(for: [duplicate], timeout: 18)
+    XCTAssertTrue(app.buttons["watch.startSet"].exists)
+    XCTAssertTrue(app.staticTexts["Set finished?"].waitForExistence(timeout: 40))
+    capture("Synthetic later proposal after covered manual set", app)
+    saveUnknown(app)
+    endSession(app)
+    XCTAssertTrue(app.buttons["watch.start"].waitForExistence(timeout: 10))
+  }
+  func testUnanchoredProposalDoesNotInventExerciseAndCanKeepRepsUnknown() {
+    let app = launch(extra: ["LIFTR_UI_TEST_PATTERN": "proposal"])
+    start(app)
+    XCTAssertTrue(
+      app.staticTexts["Set finished?"].waitForExistence(timeout: 30), app.debugDescription)
+    XCTAssertTrue(app.staticTexts["Choose exercise"].exists)
+    XCTAssertFalse(app.staticTexts["From your leg-machine context"].exists)
+    choose("machine_shoulder_press", app: app)
+    saveUnknown(app)
+    endSession(app)
+    XCTAssertTrue(app.buttons["watch.start"].waitForExistence(timeout: 10))
+  }
+  func testStillExercisingSuppressesRepeatedPromptAndKeepsManualStart() {
+    let app = launch(extra: ["LIFTR_UI_TEST_PATTERN": "proposal"])
+    start(app)
+    choose(app: app)
+    manualSet(app)
+    XCTAssertTrue(app.staticTexts["Set finished?"].waitForExistence(timeout: 30))
+    let still = app.buttons["watch.stillExercising"]
+    reveal(still, app)
+    still.tap()
+    XCTAssertTrue(app.buttons["watch.endSet"].waitForExistence(timeout: 5))
+    let prompt = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "exists == true"), object: app.staticTexts["Set finished?"])
+    prompt.isInverted = true
+    wait(for: [prompt], timeout: 9)
+    done(app)
+    saveUnknown(app)
+    endSession(app)
+    XCTAssertTrue(app.buttons["watch.start"].waitForExistence(timeout: 10))
+  }
+  func testRejectingProposalKeepsWholeRawSession() {
+    let app = launch(extra: ["LIFTR_UI_TEST_PATTERN": "proposal"])
+    start(app)
+    XCTAssertTrue(app.staticTexts["Set finished?"].waitForExistence(timeout: 30))
+    let reject = app.buttons["watch.reject"]
+    reveal(reject, app)
+    reject.tap()
+    XCTAssertTrue(app.buttons["watch.startSet"].waitForExistence(timeout: 5))
+    capture("Synthetic rejected prompt with raw still running", app)
+    endSession(app)
+    XCTAssertTrue(app.buttons["watch.start"].waitForExistence(timeout: 10))
+  }
+  func testEndSessionWithUnresolvedSetRequiresReviewAndPreservesRaw() {
+    let app = launch()
+    start(app)
+    choose(app: app)
+    manualSet(app)
+    endSession(app)
+    XCTAssertTrue(app.buttons["watch.repsEntry"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.buttons["watch.saveUnknown"].exists)
+    capture("Synthetic unresolved set at session end", app)
+    let reject = app.buttons["watch.reject"]
+    reveal(reject, app)
+    reject.tap()
+    XCTAssertTrue(app.buttons["watch.start"].waitForExistence(timeout: 10), app.debugDescription)
+  }
+  func testCrashRecoveryRetainsContinuousRawAndSavedLabel() {
+    let app = launch()
+    start(app)
+    choose(app: app)
+    manualSet(app)
+    done(app)
+    saveUnknown(app)
+    app.terminate()
+    app.launchEnvironment["LIFTR_UI_TEST_RESET"] = "0"
+    app.launch()
+    let recover = app.buttons["watch.recover"]
+    reveal(recover, app)
+    recover.tap()
+    XCTAssertTrue(
+      app.staticTexts["Session notice"].waitForExistence(timeout: 10), app.debugDescription)
+    capture("Synthetic continuous draft recovered", app)
+    app.buttons["OK"].tap()
+    XCTAssertFalse(app.buttons["watch.recover"].exists)
+  }
+  func testMotionAndHealthPermissionErrorsKeepStartAvailable() {
+    for key in [
+      "LIFTR_UI_TEST_MOTION_FAILURE", "LIFTR_UI_TEST_WORKOUT_FAILURE",
+      "LIFTR_UI_TEST_DRAFT_STORAGE_FAILURE",
+    ] {
+      let app = launch(extra: [key: "1"])
+      app.buttons["watch.start"].tap()
+      XCTAssertTrue(
+        app.staticTexts["Session notice"].waitForExistence(timeout: 10), app.debugDescription)
+      app.buttons["OK"].tap()
+      XCTAssertTrue(app.buttons["watch.start"].exists)
+      app.terminate()
+    }
+  }
+  func testSavedWatchCopyDeletionRequiresConfirmation() {
     let app = launch(fixture: "set")
-    reveal(app.buttons["watch.recordings"], app: app)
-    app.buttons["watch.recordings"].tap()
+    let recordings = app.buttons["watch.recordings"]
+    reveal(recordings, app)
+    recordings.tap()
     let delete = app.buttons["watch.delete.88888888-8888-4888-8888-888888888888"]
-    reveal(delete, app: app)
+    reveal(delete, app)
     delete.tap()
     let cancel = app.buttons["AX_ActionContentControllerCancelButton"].firstMatch
-    XCTAssertTrue(cancel.waitForExistence(timeout: 5), app.debugDescription)
+    XCTAssertTrue(cancel.waitForExistence(timeout: 5))
     cancel.tap()
     XCTAssertTrue(delete.exists)
     delete.tap()
     let confirm = app.tables.buttons["Delete Watch copy"].firstMatch
-    reveal(confirm, app: app)
+    reveal(confirm, app)
     confirm.tap()
     XCTAssertTrue(
-      app.staticTexts["Your saved sets will appear here."].waitForExistence(timeout: 5),
-      app.debugDescription)
-    capture("Confirmed synthetic Watch deletion", app: app)
+      app.staticTexts["Your saved sessions will appear here."].waitForExistence(timeout: 5))
+  }
+  func testFailedLabelCanStopCaptureAndRetryTheSameLabel() {
+    let app = launch(extra: ["LIFTR_UI_TEST_LABEL_FAILURE_ONCE": "1"])
+    start(app)
+    choose(app: app)
+    manualSet(app)
+    done(app)
+    let unknown = app.buttons["watch.saveUnknown"]
+    reveal(unknown, app)
+    unknown.tap()
+    XCTAssertTrue(app.staticTexts["Session notice"].waitForExistence(timeout: 5))
+    app.buttons["OK"].tap()
+    let stop = app.buttons["watch.stopForRetry"]
+    reveal(stop, app)
+    stop.tap()
+    let retry = app.buttons["watch.save"]
+    reveal(retry, app)
+    retry.tap()
+    XCTAssertTrue(app.buttons["watch.start"].waitForExistence(timeout: 10), app.debugDescription)
+    capture("Synthetic failed-label retry with retained raw", app)
   }
 
 }
