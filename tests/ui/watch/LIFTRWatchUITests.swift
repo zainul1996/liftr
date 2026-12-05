@@ -24,7 +24,12 @@ final class LIFTRWatchUITests: XCTestCase {
   }
   private func reveal(_ element: XCUIElement, _ app: XCUIApplication) {
     for _ in 0..<12 {
-      if element.isHittable && app.frame.contains(element.frame) { return }
+      if element.exists {
+        let frame = element.frame
+        if frame.width > 1 && frame.height > 1 && app.frame.contains(frame) && element.isHittable {
+          return
+        }
+      }
       let above = element.exists && element.frame.midY < app.frame.minY + app.frame.height * 0.25
       app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: above ? 0.46 : 0.66))
         .press(
@@ -73,7 +78,8 @@ final class LIFTRWatchUITests: XCTestCase {
     let end = app.buttons["watch.endWorkout"]
     reveal(end, app)
     end.tap()
-    let confirm = app.buttons["watch.confirmEnd"]
+    // watchOS action sheets expose their row label, dropping the SwiftUI identifier.
+    let confirm = app.tables.buttons["End Session"].firstMatch
     XCTAssertTrue(confirm.waitForExistence(timeout: 5), app.debugDescription)
     reveal(confirm, app)
     confirm.tap()
