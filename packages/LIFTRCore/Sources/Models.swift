@@ -15,7 +15,7 @@ public struct ExerciseDefinition: Codable, Identifiable, Equatable, Sendable {
   }
 }
 public enum ExerciseLibrary {
-  public static let taxonomyVersion = 1
+  public static let taxonomyVersion = 2
   public static let all: [ExerciseDefinition] = [
     .init(
       id: "machine_chest_press", name: "Machine Chest Press",
@@ -36,6 +36,12 @@ public enum ExerciseLibrary {
     .init(
       id: "seated_leg_curl", name: "Seated Leg Curl",
       equipment: "Seated leg curl machine, provisional"),
+    .init(id: "machine_lateral_raise", name: "Machine Lateral Raise", equipment: "Seated arm-pad machine"),
+    .init(id: "machine_pec_fly", name: "Pec Deck Fly", equipment: "Seated pec fly machine"),
+    .init(id: "machine_rear_delt", name: "Rear Delt Fly", equipment: "Seated rear delt machine"),
+    .init(id: "seated_row", name: "Seated Row", equipment: "Seated row machine"),
+    .init(id: "machine_lat_pulldown", name: "Machine Pulldown", equipment: "Fixed pulldown machine"),
+    .init(id: "other", name: "Other / Manual", equipment: "User-described exercise"),
   ]
   public static func find(id: String) -> ExerciseDefinition? { all.first { $0.id == id } }
 }
@@ -110,6 +116,7 @@ public struct RecordingMetadata: Codable, Identifiable, Equatable, Sendable {
   public var labelReviewStatus: LabelReviewStatus
   public var mode: RecordingMode
   public var status: RecordingStatus
+  public var sessionInfo: SessionInformation?
   public init(
     id: UUID = UUID(), participantID: String, sessionID: UUID, exerciseID: String? = nil,
     equipment: String? = nil, weightKG: Double? = nil, actualReps: Int? = nil,
@@ -117,7 +124,7 @@ public struct RecordingMetadata: Codable, Identifiable, Equatable, Sendable {
     watchOSVersion: String, sensorConfiguration: SensorConfiguration = .init(),
     schemaVersion: Int = 1, taxonomyVersion: Int = 1,
     labelReviewStatus: LabelReviewStatus = .unreviewed, mode: RecordingMode = .set,
-    status: RecordingStatus = .complete
+    status: RecordingStatus = .complete, sessionInfo: SessionInformation? = nil
   ) {
     self.id = id
     self.participantID = participantID
@@ -137,6 +144,7 @@ public struct RecordingMetadata: Codable, Identifiable, Equatable, Sendable {
     self.labelReviewStatus = labelReviewStatus
     self.mode = mode
     self.status = status
+    self.sessionInfo = sessionInfo
   }
 }
 public struct SetAnnotation: Codable, Identifiable, Equatable, Sendable {
@@ -147,9 +155,18 @@ public struct SetAnnotation: Codable, Identifiable, Equatable, Sendable {
   public var actualReps: Int?
   public var weightKG: Double?
   public var repBoundaries: [TimeInterval]?
+  public var equipment: String?
+  public var boundarySource: AnnotationBoundarySource?
+  public var startTapTimestamp: TimeInterval?
+  public var endTapTimestamp: TimeInterval?
+  public var confirmedAt: Date?
+  public var proposalID: UUID?
   public init(
     id: UUID = UUID(), exerciseID: String, startTimestamp: TimeInterval, endTimestamp: TimeInterval,
-    actualReps: Int? = nil, weightKG: Double? = nil, repBoundaries: [TimeInterval]? = nil
+    actualReps: Int? = nil, weightKG: Double? = nil, repBoundaries: [TimeInterval]? = nil,
+    equipment: String? = nil, boundarySource: AnnotationBoundarySource? = nil,
+    startTapTimestamp: TimeInterval? = nil, endTapTimestamp: TimeInterval? = nil,
+    confirmedAt: Date? = nil, proposalID: UUID? = nil
   ) {
     self.id = id
     self.exerciseID = exerciseID
@@ -158,6 +175,12 @@ public struct SetAnnotation: Codable, Identifiable, Equatable, Sendable {
     self.actualReps = actualReps
     self.weightKG = weightKG
     self.repBoundaries = repBoundaries
+    self.equipment = equipment
+    self.boundarySource = boundarySource
+    self.startTapTimestamp = startTapTimestamp
+    self.endTapTimestamp = endTapTimestamp
+    self.confirmedAt = confirmedAt
+    self.proposalID = proposalID
   }
 }
 public struct Recording: Codable, Identifiable, Equatable, Sendable {
