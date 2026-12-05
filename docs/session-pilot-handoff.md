@@ -10,21 +10,21 @@ This revision records a whole workout and adds experimental causal set/rep propo
 - Session metadata captures UUID/title, timezone, wall-clock/monotonic anchors, device/sensor configuration, taxonomy and detector versions.
 - iPhone lists sessions, renames them, reviews individual labels with originals/history, deletes its own copy and exports one ZIP.
 - Raw files remain immutable. SQLite plus append-only event journals and durable tombstones support recovery, explicit conflict detection and deleted-copy retry rejection.
-- Schema 2 raw and journal can arrive in either order. A raw-only session waits for details; ACK/export requires the matched committed pair. Schema 1 migration remains supported.
+- Schema 2 raw and journal can arrive in either order. A raw-only session waits for details; ACK/export requires the matched committed pair. Schema 1 migration remains supported. Historical whole-second event dates replay idempotently alongside canonical milliseconds without rewriting original bytes or accepting a distinct-millisecond payload under the same event UUID.
 - Standard ZIP STORE streams originals, events, effective labels and quality metadata with CRC/SHA inventory, capped at 2 GiB. Python independently validates the resulting archive.
 
 Key files are `apps/watch`, `apps/ios`, `packages/LIFTRCore`, `packages/LIFTRMotion`, `packages/LIFTRPersistence`, `packages/LIFTRSync`, `ml/validation`, `tests`, `project.yml`, and `scripts/test-ui.sh`. The project stays native SwiftUI with no backend or new third-party runtime dependency.
 
 ## Evidence and its limits
 
-Local builds use Xcode **27.2 (27B52)** and Swift **6.4.2** through an explicit `DEVELOPER_DIR`; no global toolchain or signing settings were changed. CI separately checks its pinned Xcode versions. The [current pull request](https://github.com/zainul1996/liftr/pulls) and [Actions runs](https://github.com/zainul1996/liftr/actions) are the live check authority; historical Run 1 results are not substituted for this revision.
+Local builds use Xcode **27.2 (27B52)** and Swift **6.4.2** through an explicit `DEVELOPER_DIR`; no global toolchain or signing settings were changed. CI separately checks its pinned Xcode versions. The [current pull request](https://github.com/zainul1996/liftr/pull/3) and [Actions runs](https://github.com/zainul1996/liftr/actions) are the live check authority; historical Run 1 results are not substituted for this revision.
 
 | Level | Pilot evidence |
 | --- | --- |
-| Shared logic | 70 Swift tests: 44 Core/persistence and 26 Motion tests, including 18 new session-persistence cases |
-| Python | 22 standard-library tests, including schema 1/2, streamed validation, unsafe/corrupt ZIPs, identity/provenance and checksum failures |
+| Shared logic | 71 Swift tests: 45 Core/persistence and 26 Motion tests, including 19 new session-persistence cases |
+| Python | 23 standard-library tests, including schema 1/2, streamed validation, unsafe/corrupt ZIPs, identity/provenance and checksum failures |
 | Cross-language export | Native Swift session ZIP read by Python `zipfile`; CRC, member hashes and validator pass |
-| Native UI | Phone and Watch test targets compile; current runtime outcomes are recorded in the reviewed PR/check runs |
+| Native UI | Phone and compact Watch primary flows pass. All 11 distinct phone cases pass across runs; complete-suite current outcomes are recorded in PR #3/check runs |
 | Device-SDK compilation | Unsigned generic iOS and watchOS Release builds; no signing/install claim |
 | Physical devices | Not tested by the agents: permissions, background capture, actual sensor rate, haptics, paired delivery, interruptions and battery |
 | Gym performance | No new-workout recognition accuracy or rep-error result; no production model trained |

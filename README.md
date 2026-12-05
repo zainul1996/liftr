@@ -22,7 +22,7 @@ open LIFTR.xcodeproj
 
 Open `LIFTR.xcodeproj`, rather than `Package.swift`. If the editor starts with `import PackageDescription`, you are viewing the Swift package; open the Xcode project above to see the iPhone and Watch app targets.
 
-In Xcode, add your Apple Account under **Settings → Accounts**. Select the blue project entry in the left navigator. Under **Signing & Capabilities**, choose your own team for both `LIFTR` and `LIFTRWatch`. Select scheme `LIFTR`, your physical iPhone, and Run. Then select scheme `LIFTRWatch`, your paired Watch, and Run if it did not install automatically. Follow the trust and Developer Mode prompts. See [the full setup steps](docs/device-testing.md) if a device is unavailable.
+In Xcode, add your Apple Account under **Settings → Apple Accounts (called Accounts in older Xcode versions)**. Select the blue project entry in the left navigator. Under **Signing & Capabilities**, choose your own team for both `LIFTR` and `LIFTRWatch`. Select scheme `LIFTR`, your physical iPhone, and Run. Then select scheme `LIFTRWatch`, your paired Watch, and Run if it did not install automatically. Follow the trust and Developer Mode prompts. See [the full setup steps](docs/device-testing.md) if a device is unavailable.
 
 A separate macOS user account is optional. You can use an existing account on a family Mac and add your Apple Account only inside Xcode; leave the family member's iCloud account alone.
 

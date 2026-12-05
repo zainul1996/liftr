@@ -91,12 +91,12 @@ def validate_session_zip(path: Path):
                 if raw_report.sample_count != record["sampleCount"]:
                     raise ValueError("sample count does not match raw")
                 metadata = small(record["metadataPath"])
-                if metadata != context["metadata"]:
+                if _semantic(metadata) != _semantic(context["metadata"]):
                     raise ValueError("metadata sidecar differs from immutable raw")
                 if str(UUID(metadata["id"])) != identity or str(UUID(metadata["sessionID"])) != session_id:
                     raise ValueError("recording/session identity mismatch")
                 originals = small(record["originalAnnotationsPath"])
-                if originals != context["annotations"]:
+                if _semantic(originals) != _semantic(context["annotations"]):
                     raise ValueError("original annotations differ from immutable raw")
                 effective = small(record["effectiveAnnotationsPath"])
                 events = small(record["eventsPath"])
@@ -112,11 +112,11 @@ def validate_session_zip(path: Path):
                     raise ValueError("effective annotations do not match original human evidence and corrections")
                 if record["schemaVersion"] == 2:
                     journal = small(record["journalPath"])
-                    if journal.get("schemaVersion") != 2 or journal["metadata"] != metadata or journal["rawSHA256"] != record["rawSHA256"]:
+                    if journal.get("schemaVersion") != 2 or _semantic(journal["metadata"]) != _semantic(metadata) or journal["rawSHA256"] != record["rawSHA256"]:
                         raise ValueError("raw and journal pair do not match")
                     _validate_events(journal["events"], identity, session_id, known, originals)
                     by_id = {e["id"]: e for e in events}
-                    if any(by_id.get(e["id"]) != e for e in journal["events"]):
+                    if any(_semantic(by_id.get(e["id"])) != _semantic(e) for e in journal["events"]):
                         raise ValueError("received journal evidence missing or changed in current events")
                 elif record["schemaVersion"] != 1:
                     raise ValueError("unknown raw schema")
@@ -224,3 +224,15 @@ def _effective_annotations(originals, events, reviews, metadata, first, last):
             by_id[e["annotation"]["id"]] = e["annotation"]
     return sorted((a for a in by_id.values() if first-.001 <= a["startTimestamp"] and a["endTimestamp"] <= last+.001),
                   key=lambda a: a["startTimestamp"])
+
+
+def _semantic(value, key=None):
+    """Known ISO dates compare at schema millisecond precision; original bytes stay untouched."""
+    from datetime import datetime
+    if isinstance(value, dict):
+        return {k: _semantic(v, k) for k, v in value.items() if v is not None}
+    if isinstance(value, list):
+        return [_semantic(v) for v in value]
+    if key in {"startedAt", "endedAt", "createdAt", "confirmedAt", "reviewedAt"} and isinstance(value, str):
+        return round(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()*1000)
+    return value

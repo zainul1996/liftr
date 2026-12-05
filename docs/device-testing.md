@@ -5,7 +5,7 @@ You can use the existing macOS account on the family Mac. A separate macOS user 
 ## What you need
 
 - Full Xcode with the iOS and watchOS platform components.
-- Your own Apple Account added under Xcode **Settings → Accounts**.
+- Your own Apple Account added under Xcode **Settings → Apple Accounts (called Accounts in older Xcode versions)**.
 - Your paired iPhone and Apple Watch, unlocked and available to Xcode.
 - Git to clone or update; the public repository needs no GitHub sign-in.
 
@@ -27,7 +27,7 @@ The root `Package.swift` configures shared Swift libraries; it is not the app pr
 
 ## Sign and install
 
-1. Add your own Apple Account in Xcode **Settings → Accounts**.
+1. Add your own Apple Account in Xcode **Settings → Apple Accounts (called Accounts in older Xcode versions)**.
 2. For both app targets, choose **Signing & Capabilities → Automatically manage signing**, then your own team. Do not commit local team/provisioning changes.
 3. If Xcode requires different bundle identifiers, update the iPhone identifier, its Watch identifier, and `WKCompanionAppBundleIdentifier` consistently. The Watch identifier must be prefixed by the iPhone identifier. Preserve your local changes across updates.
 4. Confirm Watch HealthKit plus **Workout processing** and **Audio** background modes are present. Audio mode enables workout haptics; this pilot does not record microphone audio. [Apple's workout-session guidance](https://developer.apple.com/documentation/healthkit/running-workout-sessions) requires it for workout haptic feedback.

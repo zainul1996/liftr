@@ -139,6 +139,20 @@ class SessionValidationTests(unittest.TestCase):
             self.assertTrue(any("per-set confirmation/correction provenance" in warning for warning in report.warnings))
             self.assertFalse(any(warning == "Labels have not been reviewed." for warning in report.warnings))
 
+    def test_legacy_whole_second_evidence_matches_canonical_milliseconds_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/"session.liftr.zip"
+            files, record, session=payload()
+            for name in ("metadata.json", "events.json"):
+                files[name]=files[name].replace(b"00Z", b"00.000Z").replace(b"02Z", b"02.000Z")
+            archive(path, files, record, session)
+            self.assertTrue(validate_file(path).valid, validate_file(path).errors)
+            changed=json.loads(files["journal.json"])
+            changed["events"][0]["createdAt"]="2026-11-07T21:00:02.001Z"
+            files["journal.json"]=json.dumps(changed).encode()
+            archive(path, files, record, session)
+            self.assertFalse(validate_file(path).valid)
+
     def test_future_manifest_and_missing_journal_fail(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "session.liftr.zip"

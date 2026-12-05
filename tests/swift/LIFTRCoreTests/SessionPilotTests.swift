@@ -521,3 +521,53 @@ extension SessionPilotTests {
     XCTAssertEqual(process.terminationStatus, 0)
   }
 }
+
+extension SessionPilotTests {
+  func testWholeSecondLegacyEventReplayIsIdempotentWithoutRewritingOriginalBytes() async throws {
+    let base = try root()
+    defer { try? FileManager.default.removeItem(at: base) }
+    let r = recording()
+    let store = try RecordingStore(directory: base)
+    _ = try await store.save(r)
+    let e = event(r, annotation(r))
+    try await store.appendEvent(e)
+    let old = Data(
+      String(data: try RecordingJSON.encoder().encode(e), encoding: .utf8)!.replacingOccurrences(
+        of: ".000Z", with: "Z"
+      ).utf8)
+    let log = base.appendingPathComponent(r.id.uuidString + ".events.jsonl")
+    try (old + Data([10])).write(to: log)
+    var db: OpaquePointer?
+    XCTAssertEqual(
+      sqlite3_open(base.appendingPathComponent("recording-index.sqlite").path, &db), SQLITE_OK)
+    defer { sqlite3_close(db) }
+    var statement: OpaquePointer?
+    XCTAssertEqual(
+      sqlite3_prepare_v2(db, "UPDATE session_events SET payload=? WHERE id=?", -1, &statement, nil),
+      SQLITE_OK)
+    let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    _ = old.withUnsafeBytes {
+      sqlite3_bind_blob(statement, 1, $0.baseAddress, Int32(old.count), transient)
+    }
+    sqlite3_bind_text(statement, 2, e.id.uuidString, -1, transient)
+    XCTAssertEqual(sqlite3_step(statement), SQLITE_DONE)
+    sqlite3_finalize(statement)
+    let reopened = try RecordingStore(directory: base)
+    let recovered = try await reopened.events(recordingID: r.id)
+    XCTAssertEqual(recovered.map(\.id), [e.id])
+    XCTAssertEqual(try Data(contentsOf: log), old + Data([10]))
+    try await reopened.appendEvent(e)
+    var near = e
+    near.createdAt = e.createdAt.addingTimeInterval(0.001)
+    do {
+      try await reopened.appendEvent(near)
+      XCTFail("Distinct millisecond event accepted as duplicate")
+    } catch RecordingStore.StoreError.conflictingPayload {}
+    var conflict = e
+    conflict.note = "different payload with the same UUID"
+    do {
+      try await reopened.appendEvent(conflict)
+      XCTFail("real conflicting event accepted")
+    } catch RecordingStore.StoreError.conflictingPayload {}
+  }
+}

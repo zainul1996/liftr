@@ -315,7 +315,10 @@ final class SQLiteRecordingIndex {
   func insertEvent(_ event: SessionEvent) throws {
     let bytes = try RecordingJSON.encoder().encode(event)
     if let existing = try eventPayload(id: event.id) {
-      guard existing == bytes else { throw RecordingStore.StoreError.conflictingPayload }
+      let decoded = try RecordingJSON.decoder().decode(SessionEvent.self, from: existing)
+      guard try RecordingJSON.encoder().encode(decoded) == bytes else {
+        throw RecordingStore.StoreError.conflictingPayload
+      }
       return
     }
     try statement("INSERT INTO session_events(id,recording_id,session_id,payload) VALUES(?,?,?,?)")
