@@ -345,8 +345,28 @@ public actor RecordingStore {
       else { throw StoreError.invalidMetadata }
     }
   }
-  public enum StoreError: Error {
+  public enum StoreError: LocalizedError {
     case unsupportedSchema, identityMismatch, invalidMetadata, missingRecording, deleted,
       conflictingPayload, incompleteSession, invalidEvent, invalidAnnotation, exportTooLarge
+    public var errorDescription: String? {
+      switch self {
+      case .unsupportedSchema:
+        "This recording uses an unsupported format. Update LIFTR before importing it."
+      case .identityMismatch:
+        "The recording and session identities do not match. The existing copy was kept."
+      case .invalidMetadata:
+        "The recording metadata is incomplete or incompatible. The source was kept."
+      case .missingRecording: "The raw recording is not available on this device."
+      case .deleted: "This copy was deleted. A delayed retry will not restore it."
+      case .conflictingPayload:
+        "Different data already uses this recording ID. The existing copy was kept."
+      case .incompleteSession:
+        "Waiting for raw motion and matching session details. Retry transfer from Watch."
+      case .invalidEvent: "This session action is invalid or its suggestion is no longer current."
+      case .invalidAnnotation: "The label overlaps another set or lies outside the retained motion."
+      case .exportTooLarge:
+        "This session exceeds the supported 2 GiB ZIP limit. The raw files were kept."
+      }
+    }
   }
 }

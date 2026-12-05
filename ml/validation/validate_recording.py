@@ -178,7 +178,9 @@ def validate_recording(document: Any) -> ValidationReport:
     if metadata.get("status") == "interrupted":
         report.warnings.append("Interrupted recording: inspect before using for training.")
     if metadata.get("labelReviewStatus") == "unreviewed":
-        report.warnings.append("Labels have not been reviewed.")
+        report.warnings.append(
+            "Raw recording metadata remains unreviewed; use per-set confirmation/correction provenance. Unlabelled session time remains context."
+            if schema == 2 else "Legacy recording labels have not been reviewed.")
     config = metadata.get("sensorConfiguration")
     if not isinstance(config, dict):
         error("metadata.sensorConfiguration", "must be an object")

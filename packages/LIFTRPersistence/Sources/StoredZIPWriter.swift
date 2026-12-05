@@ -72,13 +72,15 @@ final class StoredZIPWriter {
     var crc: UInt32 = 0xffff_ffff
     var size: UInt64 = 0
     var sha = SHA256()
-    while let chunk = try next(), !chunk.isEmpty {
+    while try autoreleasepool(invoking: { () throws -> Bool in
+      guard let chunk = try next(), !chunk.isEmpty else { return false }
       size += UInt64(chunk.count)
       guard size <= limit else { throw RecordingStore.StoreError.exportTooLarge }
       sha.update(data: chunk)
       crc = CRC32.update(crc, chunk)
       try write(chunk)
-    }
+      return true
+    }) {}
     crc ^= 0xffff_ffff
     var descriptor = Data()
     descriptor.le32(0x0807_4b50)

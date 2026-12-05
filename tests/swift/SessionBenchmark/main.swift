@@ -25,13 +25,15 @@ let writer = try StreamingRecordingWriter(
   directory: destination.appendingPathComponent("draft"), metadata: metadata)
 let generationStart = Date()
 for n in 0..<count {
-  _ = try writer.append(
-    .init(
-      timestamp: 100 + Double(n) / 50,
-      userAcceleration: .init(
-        x: sin(Double(n) * 0.1) * 0.1, y: cos(Double(n) * 0.05) * 0.1, z: 0.02),
-      rotationRate: .init(x: 0.1, y: 0.2, z: 0.3), gravity: .init(x: 0, y: -1, z: 0),
-      attitude: .init(x: 0, y: 0, z: 0, w: 1)))
+  _ = try autoreleasepool {
+    try writer.append(
+      .init(
+        timestamp: 100 + Double(n) / 50,
+        userAcceleration: .init(
+          x: sin(Double(n) * 0.1) * 0.1, y: cos(Double(n) * 0.05) * 0.1, z: 0.02),
+        rotationRate: .init(x: 0.1, y: 0.2, z: 0.3), gravity: .init(x: 0, y: -1, z: 0),
+        attitude: .init(x: 0, y: 0, z: 0, w: 1)))
+  }
 }
 let raw = try writer.finish(metadata: metadata, annotations: [])
 let generationSeconds = Date().timeIntervalSince(generationStart)

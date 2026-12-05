@@ -6,9 +6,11 @@ public enum FileIntegrity {
     let handle = try FileHandle(forReadingFrom: url)
     defer { try? handle.close() }
     var digest = SHA256()
-    while let data = try handle.read(upToCount: 1_048_576), !data.isEmpty {
+    while try autoreleasepool(invoking: { () throws -> Bool in
+      guard let data = try handle.read(upToCount: 1_048_576), !data.isEmpty else { return false }
       digest.update(data: data)
-    }
+      return true
+    }) {}
     return digest.finalize().map { String(format: "%02x", $0) }.joined()
   }
   public static func sha256(_ data: Data) -> String {

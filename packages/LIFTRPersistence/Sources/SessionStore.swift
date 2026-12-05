@@ -51,7 +51,7 @@ extension RecordingStore {
     if let previous = try index.metadata(id: metadata.id) {
       guard previous.sessionID == metadata.sessionID,
         previous.participantID == metadata.participantID,
-        abs(previous.startedAt.timeIntervalSince(metadata.startedAt)) < 1
+        abs(previous.startedAt.timeIntervalSince(metadata.startedAt)) < 0.001
       else { throw StoreError.identityMismatch }
     }
     try FileIntegrity.durableWrite(
@@ -202,6 +202,12 @@ extension RecordingStore {
     } else {
       preview = try StreamingRecordingReader.scan(fileURL(id: id), maxPoints: 2000)
       try cachePreview(preview)
+    }
+    guard preview.metadata.id == id else { throw StoreError.identityMismatch }
+    if let registered = try index.metadata(id: id),
+      registered.sessionID != preview.metadata.sessionID
+    {
+      throw StoreError.identityMismatch
     }
     let limit = max(16, min(maxPoints, 2000))
     if preview.waveform.count > limit {

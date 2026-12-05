@@ -476,3 +476,48 @@ extension SessionPilotTests {
     XCTAssertNil(original.annotations.first?.equipment)
   }
 }
+
+extension SessionPilotTests {
+  func testWallClockMillisecondsPreservedAndLegacyWholeSecondsDecode() throws {
+    var m = recording().metadata
+    m.startedAt = Date(timeIntervalSince1970: 1_800_000_000.123)
+    let bytes = try RecordingJSON.encoder().encode(m)
+    let decoded = try RecordingJSON.decoder().decode(RecordingMetadata.self, from: bytes)
+    XCTAssertEqual(
+      decoded.startedAt.timeIntervalSince1970, m.startedAt.timeIntervalSince1970, accuracy: 0.001)
+    let legacy = String(data: bytes, encoding: .utf8)!.replacingOccurrences(of: ".123Z", with: "Z")
+    let old = try RecordingJSON.decoder().decode(RecordingMetadata.self, from: Data(legacy.utf8))
+    XCTAssertEqual(old.startedAt, Date(timeIntervalSince1970: 1_800_000_000))
+    for index in 0..<100 {
+      m.startedAt = Date(timeIntervalSince1970: 1_800_000_000 + Double(index) * 0.009_876)
+      let first = try RecordingJSON.encoder().encode(m)
+      let parsed = try RecordingJSON.decoder().decode(RecordingMetadata.self, from: first)
+      XCTAssertEqual(
+        try RecordingJSON.encoder().encode(parsed), first,
+        "Canonical milliseconds must survive journaling/retry")
+    }
+  }
+}
+
+extension SessionPilotTests {
+  func testStoredZIPUTF8NamesCRCAndDuplicatePathRejection() throws {
+    let base = try root()
+    defer { try? FileManager.default.removeItem(at: base) }
+    let zip = base.appendingPathComponent("unicode.zip")
+    let writer = try StoredZIPWriter(url: zip)
+    _ = try writer.add(path: "sensor/évidence.json", data: Data("synthetic".utf8))
+    XCTAssertThrowsError(try writer.add(path: "../unsafe", data: Data()))
+    XCTAssertThrowsError(try writer.add(path: "sensor/évidence.json", data: Data()))
+    try writer.finish()
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    process.arguments = [
+      "-c",
+      "import zipfile,sys;z=zipfile.ZipFile(sys.argv[1]);assert z.testzip() is None;assert z.read('sensor/\\u00e9vidence.json')==b'synthetic'",
+      zip.path,
+    ]
+    try process.run()
+    process.waitUntilExit()
+    XCTAssertEqual(process.terminationStatus, 0)
+  }
+}

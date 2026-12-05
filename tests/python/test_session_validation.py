@@ -129,6 +129,16 @@ class SessionValidationTests(unittest.TestCase):
                 archive(path, files, record, session)
                 self.assertFalse(validate_file(path).valid, name)
 
+    def test_raw_review_warning_does_not_reclassify_confirmed_set_labels(self):
+        r = schema2();r["metadata"]["labelReviewStatus"] = "unreviewed"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "session.liftr.zip"
+            archive(path, *payload(r))
+            report = validate_file(path)
+            self.assertTrue(report.valid, report.errors)
+            self.assertTrue(any("per-set confirmation/correction provenance" in warning for warning in report.warnings))
+            self.assertFalse(any(warning == "Labels have not been reviewed." for warning in report.warnings))
+
     def test_future_manifest_and_missing_journal_fail(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "session.liftr.zip"

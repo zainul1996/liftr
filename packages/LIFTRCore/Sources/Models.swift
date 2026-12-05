@@ -203,15 +203,35 @@ public struct Recording: Codable, Identifiable, Equatable, Sendable {
   }
 }
 public enum RecordingJSON {
+  private static let fractionalDate = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+  private static let legacyDate = Date.ISO8601FormatStyle()
   public static func encoder() -> JSONEncoder {
     let e = JSONEncoder()
-    e.dateEncodingStrategy = .iso8601
+    e.dateEncodingStrategy = .custom { date, encoder in
+      var container = encoder.singleValueContainer()
+      let milliseconds = (date.timeIntervalSince1970 * 1000).rounded()
+      guard milliseconds.isFinite, abs(milliseconds) < 253_402_300_800_000 else {
+        throw EncodingError.invalidValue(
+          date, .init(codingPath: encoder.codingPath, debugDescription: "Invalid wall-clock date"))
+      }
+      let seconds = floor(milliseconds / 1000)
+      let fraction = Int(milliseconds - seconds * 1000)
+      let whole = legacyDate.format(Date(timeIntervalSince1970: seconds))
+      try container.encode(String(whole.dropLast()) + String(format: ".%03dZ", fraction))
+    }
     e.outputFormatting = [.sortedKeys]
     return e
   }
   public static func decoder() -> JSONDecoder {
     let d = JSONDecoder()
-    d.dateDecodingStrategy = .iso8601
+    d.dateDecodingStrategy = .custom { decoder in
+      let container = try decoder.singleValueContainer()
+      let value = try container.decode(String.self)
+      if let date = try? fractionalDate.parse(value) { return date }
+      if let date = try? legacyDate.parse(value) { return date }
+      throw DecodingError.dataCorruptedError(
+        in: container, debugDescription: "Expected ISO 8601 wall-clock date")
+    }
     return d
   }
 }

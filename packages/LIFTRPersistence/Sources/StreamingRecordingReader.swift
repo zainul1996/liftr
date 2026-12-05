@@ -23,8 +23,10 @@ enum StreamingRecordingReader {
       if key == "samples" {
         try input.expect(91)
         while try input.peek() != 93 {
-          let bytes = try input.value(maximum: 16_384)
-          let s = try RecordingJSON.decoder().decode(MotionSample.self, from: bytes)
+          let s: MotionSample = try autoreleasepool {
+            let bytes = try input.value(maximum: 16_384)
+            return try RecordingJSON.decoder().decode(MotionSample.self, from: bytes)
+          }
           let values = [
             s.timestamp, s.userAcceleration.x, s.userAcceleration.y, s.userAcceleration.z,
             s.rotationRate.x, s.rotationRate.y, s.rotationRate.z, s.gravity.x, s.gravity.y,

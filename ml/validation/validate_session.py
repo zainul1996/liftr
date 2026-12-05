@@ -52,7 +52,11 @@ def validate_session_zip(path: Path):
             if set(names) != set(expected) | {"manifest.json", "checksums.sha256"}:
                 raise ValueError("ZIP members do not match manifest")
             checksums = {}
-            for line in archive.read("checksums.sha256").decode("utf-8").splitlines():
+            with archive.open("checksums.sha256") as source:
+                checksum_bytes=source.read(16_777_217)
+            if len(checksum_bytes)>16_777_216:
+                raise ValueError("checksum list exceeds structured member limit")
+            for line in checksum_bytes.decode("utf-8").splitlines():
                 digest, name = line.split("  ", 1)
                 if name in checksums:
                     raise ValueError("duplicate checksum name")
