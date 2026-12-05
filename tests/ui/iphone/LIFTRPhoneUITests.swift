@@ -32,9 +32,12 @@ final class LIFTRPhoneUITests: XCTestCase {
     }
   }
   private func reveal(_ element: XCUIElement, app: XCUIApplication) {
-    for _ in 0..<12 {
-      if element.isHittable { return }
-      app.swipeUp()
+    for _ in 0..<24 {
+      if element.exists && element.isHittable { return }
+      let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+      let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+      start.press(
+        forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.15)
     }
     XCTAssertTrue(element.isHittable, app.debugDescription)
   }
@@ -45,10 +48,26 @@ final class LIFTRPhoneUITests: XCTestCase {
     add(attachment)
   }
   private func replace(_ field: XCUIElement, with text: String) {
-    field.tap()
-    // A tap can place the caret in the middle of a long variant name. Select the full value.
-    field.typeKey("a", modifierFlags: .command)
-    field.typeText(XCUIKeyboardKey.delete.rawValue)
+    let app = XCUIApplication()
+    var cleared = false
+    for _ in 0..<2 {
+      field.tap()
+      // Use the native selection menu: hardware Cmd+A can be ignored during simulator focus changes.
+      field.press(forDuration: 1.2)
+      let selectAll = app.menuItems["Select All"].firstMatch
+      if selectAll.waitForExistence(timeout: 1) {
+        selectAll.tap()
+      } else if app.buttons["Select All"].firstMatch.exists {
+        app.buttons["Select All"].firstMatch.tap()
+      }
+      field.typeText(XCUIKeyboardKey.delete.rawValue)
+      let remaining = field.value as? String ?? ""
+      cleared = remaining.isEmpty || remaining == field.placeholderValue
+      if cleared { break }
+    }
+    XCTAssertTrue(
+      cleared, "The native text field must be empty before replacement.\n" + app.debugDescription)
+    guard cleared else { return }
     if !text.isEmpty {
       field.typeText(text)
       XCTAssertEqual(
@@ -102,7 +121,12 @@ final class LIFTRPhoneUITests: XCTestCase {
     let edit = app.buttons["set.edit." + firstSetID]
     reveal(edit, app: app)
     edit.tap()
-    app.switches["review.repsKnown"].tap()
+    let knownReps = app.switches["review.repsKnown"]
+    XCTAssertEqual(knownReps.value as? String, "1")
+    knownReps.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+    XCTAssertEqual(knownReps.value as? String, "0", app.debugDescription)
+    XCTAssertFalse(app.textFields["review.reps"].exists)
+    capture("Actual reps explicitly switched to unknown", app: app)
     replace(app.textFields["review.weight"], with: "")
     app.buttons["review.save"].tap()
     XCTAssertTrue(app.buttons["review.save"].waitForNonExistence(timeout: 5))
@@ -128,14 +152,24 @@ final class LIFTRPhoneUITests: XCTestCase {
     let delete = app.buttons["session.delete"]
     reveal(delete, app: app)
     delete.tap()
+    let dialog = app.sheets["Delete this iPhone session?"].firstMatch
+    XCTAssertTrue(dialog.waitForExistence(timeout: 3), app.debugDescription)
+    capture("Synthetic phone deletion scope confirmation", app: app)
     let cancel = app.buttons["session.cancelDelete"].firstMatch
     if cancel.waitForExistence(timeout: 2) {
       cancel.tap()
-    } else {
+    } else if app.buttons["Cancel"].firstMatch.exists {
       app.buttons["Cancel"].firstMatch.tap()
+    } else {
+      // Compact native popovers omit the cancel button and expose an outside-dismiss region.
+      let outside = app.otherElements["PopoverDismissRegion"].firstMatch
+      XCTAssertTrue(outside.exists, app.debugDescription)
+      outside.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
     }
+    XCTAssertTrue(dialog.waitForNonExistence(timeout: 3))
     XCTAssertTrue(app.buttons["session.delete"].exists)
     delete.tap()
+    XCTAssertTrue(dialog.waitForExistence(timeout: 3))
     app.buttons["session.confirmDelete"].firstMatch.tap()
     XCTAssertTrue(
       app.otherElements["sessions.empty"].waitForExistence(timeout: 5)
@@ -163,6 +197,7 @@ final class LIFTRPhoneUITests: XCTestCase {
     capture("Synthetic raw received before session journal", app: app)
     XCTAssertTrue(waiting.waitForNonExistence(timeout: 20), app.debugDescription)
     XCTAssertTrue(app.buttons["session.rename"].isEnabled)
+    reveal(export, app: app)
     XCTAssertTrue(app.buttons["session.export"].isEnabled)
     capture("Synthetic durable journal enables review without relaunch", app: app)
   }
