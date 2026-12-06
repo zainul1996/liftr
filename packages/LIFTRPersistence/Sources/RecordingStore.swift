@@ -3,9 +3,10 @@ import LIFTRCore
 
 public actor RecordingStore {
   public let directory: URL
-  private let index: SQLiteRecordingIndex
-  private var persistenceWarnings: [String] = []
+  let index: SQLiteRecordingIndex
+  var persistenceWarnings: [String] = []
   public private(set) var damagedRecordingCount = 0
+  var previewCache: [UUID: CachedPreview] = [:]
   public init(directory: URL) throws {
     self.directory = directory
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -113,41 +114,61 @@ public actor RecordingStore {
   }
   public func save(_ recording: Recording) throws -> URL {
     try validate(metadata: recording.metadata)
-    try finishCommittedStaging(id: recording.id)
+    try rejectDeleted(recording.metadata)
     let url = fileURL(id: recording.id)
-    try RecordingJSON.encoder().encode(recording).write(to: url, options: .atomic)
-    try synchronize(url)
+    let bytes = try RecordingJSON.encoder().encode(recording)
+    if FileManager.default.fileExists(atPath: url.path) {
+      guard try FileIntegrity.sha256(url) == FileIntegrity.sha256(bytes) else {
+        throw StoreError.conflictingPayload
+      }
+    } else {
+      try FileIntegrity.durableWrite(bytes, to: url)
+    }
     try index.saveMetadata(recording.metadata)
     return url
   }
-  /// Stream writer callers provide metadata to avoid loading raw samples on Watch.
-  /// Duplicate transfers keep the existing canonical recording and its summary.
+  /// Every raw sample is validated in a bounded buffer, including trusted local finalizations.
   public func importFile(
     at source: URL, metadata: RecordingMetadata? = nil, expectedID: UUID? = nil
   ) throws -> URL {
-    let resolved =
-      try metadata
-      ?? RecordingJSON.decoder().decode(Recording.self, from: Data(contentsOf: source)).metadata
-    if let expectedID, resolved.id != expectedID { throw StoreError.identityMismatch }
+    let preview = try StreamingRecordingReader.scan(source)
+    let resolved = preview.metadata
+    if let expectedID, expectedID != resolved.id { throw StoreError.identityMismatch }
+    if let metadata,
+      try RecordingJSON.encoder().encode(metadata) != RecordingJSON.encoder().encode(resolved)
+    {
+      throw StoreError.identityMismatch
+    }
     try validate(metadata: resolved)
-    try finishCommittedStaging(id: resolved.id)
+    try rejectDeleted(resolved)
+    let hash = try FileIntegrity.sha256(source)
+    if let journal = try receivedJournal(recordingID: resolved.id) {
+      guard journal.rawSHA256 == hash,
+        try RecordingJSON.encoder().encode(journal.metadata)
+          == RecordingJSON.encoder().encode(resolved)
+      else { throw StoreError.conflictingPayload }
+    }
     let destination = fileURL(id: resolved.id)
-    if source.standardizedFileURL == destination.standardizedFileURL {
-      try index.saveMetadata(resolved)
-      return destination
-    }
     if FileManager.default.fileExists(atPath: destination.path) {
-      if try index.metadata(id: resolved.id) == nil {
-        try index.saveMetadata(RecordingMetadataReader.read(from: destination))
+      guard try FileIntegrity.sha256(destination) == hash else {
+        throw StoreError.conflictingPayload
       }
-      return destination
+    } else {
+      let temporary = directory.appendingPathComponent(UUID().uuidString + ".incoming")
+      defer { try? FileManager.default.removeItem(at: temporary) }
+      try FileManager.default.copyItem(at: source, to: temporary)
+      try synchronize(temporary)
+      try FileManager.default.moveItem(at: temporary, to: destination)
     }
-    let temporary = directory.appendingPathComponent(UUID().uuidString + ".incoming")
-    defer { try? FileManager.default.removeItem(at: temporary) }
-    try FileManager.default.copyItem(at: source, to: temporary)
-    try synchronize(temporary)
-    try FileManager.default.moveItem(at: temporary, to: destination)
     try index.saveMetadata(resolved)
+    try cachePreview(preview)
+    try index.setState("raw-hash:" + resolved.id.uuidString, Data(hash.utf8))
+    // An early journal must agree before the session can be acknowledged or exported.
+    if let journal = try receivedJournal(recordingID: resolved.id),
+      let expected = journal.rawSHA256, expected != hash
+    {
+      throw StoreError.conflictingPayload
+    }
     return destination
   }
   /// Restores a file atomically finalized by the Watch writer before a process interruption.
@@ -171,6 +192,7 @@ public actor RecordingStore {
         continue
       }
       do {
+        if try isDeleted(recordingID: id) { continue }
         let summary = try? index.metadata(id: id)
         let metadata: RecordingMetadata
         if let summary, summary.id == id {
@@ -195,6 +217,7 @@ public actor RecordingStore {
     return result.sorted { $0.startedAt > $1.startedAt }
   }
   public func load(id: UUID) throws -> Recording {
+    guard try !isDeleted(recordingID: id) else { throw StoreError.deleted }
     let recording = try RecordingJSON.decoder().decode(
       Recording.self, from: Data(contentsOf: fileURL(id: id)))
     try validate(metadata: recording.metadata)
@@ -205,6 +228,13 @@ public actor RecordingStore {
     directory.appendingPathComponent(id.uuidString + ".liftr.json")
   }
   public func delete(id: UUID) throws {
+    if try isDeleted(recordingID: id) {
+      try cleanupDeletedFiles(id: id)
+      return
+    }
+    let metadata =
+      try index.metadata(id: id) ?? (try? RecordingMetadataReader.read(from: fileURL(id: id)))
+    let marker = deletionURL(id: id)
     let pairs = [
       (fileURL(id: id), directory.appendingPathComponent(id.uuidString + ".liftr-deleting")),
       (summaryURL(id: id), directory.appendingPathComponent(id.uuidString + ".metadata-deleting")),
@@ -217,8 +247,11 @@ public actor RecordingStore {
           try FileManager.default.moveItem(at: original, to: staged)
           moved.append((original, staged))
         }
+        let payload = DeletionMarker(recordingID: id, sessionID: metadata?.sessionID)
+        try FileIntegrity.durableWrite(try RecordingJSON.encoder().encode(payload), to: marker)
       }
     } catch {
+      try? FileManager.default.removeItem(at: marker)
       for (original, staged) in moved.reversed() {
         if !FileManager.default.fileExists(atPath: original.path) {
           try? FileManager.default.moveItem(at: staged, to: original)
@@ -226,6 +259,7 @@ public actor RecordingStore {
       }
       throw error
     }
+    try cleanupDeletedFiles(id: id)
     for (_, staged) in pairs where FileManager.default.fileExists(atPath: staged.path) {
       do { try FileManager.default.removeItem(at: staged) } catch {
         persistenceWarnings.append(
@@ -237,7 +271,14 @@ public actor RecordingStore {
   public func acknowledgeTransfer(id: UUID) throws { try index.acknowledge(id: id) }
   public func pendingTransfers() throws -> [RecordingMetadata] {
     let acknowledged = try index.acknowledgedIDs()
-    return try list().filter { !acknowledged.contains($0.id) }
+    return try list().filter { metadata in
+      if try index.state("phone-deleted:" + metadata.id.uuidString) != nil { return false }
+      if metadata.schemaVersion >= 2 {
+        guard let digest = try journalDigest(recordingID: metadata.id) else { return true }
+        return try index.state("ack-journal:" + metadata.id.uuidString) != Data(digest.utf8)
+      }
+      return !acknowledged.contains(metadata.id)
+    }
   }
   @discardableResult public func appendReview(recordingID: UUID, review: RecordingReview) throws
     -> [RecordingReview]
@@ -249,8 +290,8 @@ public actor RecordingStore {
     return try index.appendReview(recordingID: recordingID, review: review)
   }
   private func validateReview(_ review: RecordingReview) throws {
-    guard review.actualReps.map { $0 >= 0 } ?? true,
-      review.weightKG.map { $0.isFinite && $0 >= 0 } ?? true,
+    guard review.actualReps.map({ $0 >= 0 }) ?? true,
+      review.weightKG.map({ $0.isFinite && $0 >= 0 }) ?? true,
       ExerciseLibrary.find(id: review.exerciseID) != nil
     else { throw StoreError.invalidMetadata }
   }
@@ -290,16 +331,42 @@ public actor RecordingStore {
   private func summaryURL(id: UUID) -> URL {
     directory.appendingPathComponent(id.uuidString + ".metadata.json")
   }
-  private func validate(metadata: RecordingMetadata) throws {
-    guard metadata.schemaVersion == 1 else { throw StoreError.unsupportedSchema }
+  func validate(metadata: RecordingMetadata) throws {
+    guard [1, 2].contains(metadata.schemaVersion) else { throw StoreError.unsupportedSchema }
     guard !metadata.participantID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
       metadata.sensorConfiguration.targetHz.isFinite, metadata.sensorConfiguration.targetHz > 0,
       metadata.weightKG.map({ $0.isFinite && $0 >= 0 }) ?? true,
       metadata.actualReps.map({ $0 >= 0 }) ?? true
     else { throw StoreError.invalidMetadata }
     if let end = metadata.endedAt, end < metadata.startedAt { throw StoreError.invalidMetadata }
+    if metadata.schemaVersion >= 2 {
+      guard let info = metadata.sessionInfo, TimeZone(identifier: info.timeZoneIdentifier) != nil,
+        !info.taxonomySnapshot.isEmpty, metadata.taxonomyVersion > 0
+      else { throw StoreError.invalidMetadata }
+    }
   }
-  public enum StoreError: Error {
-    case unsupportedSchema, identityMismatch, invalidMetadata, missingRecording
+  public enum StoreError: LocalizedError {
+    case unsupportedSchema, identityMismatch, invalidMetadata, missingRecording, deleted,
+      conflictingPayload, incompleteSession, invalidEvent, invalidAnnotation, exportTooLarge
+    public var errorDescription: String? {
+      switch self {
+      case .unsupportedSchema:
+        "This recording uses an unsupported format. Update LIFTR before importing it."
+      case .identityMismatch:
+        "The recording and session identities do not match. The existing copy was kept."
+      case .invalidMetadata:
+        "The recording metadata is incomplete or incompatible. The source was kept."
+      case .missingRecording: "The raw recording is not available on this device."
+      case .deleted: "This copy was deleted. A delayed retry will not restore it."
+      case .conflictingPayload:
+        "Different data already uses this recording ID. The existing copy was kept."
+      case .incompleteSession:
+        "Waiting for raw motion and matching session details. Retry transfer from Watch."
+      case .invalidEvent: "This session action is invalid or its suggestion is no longer current."
+      case .invalidAnnotation: "The label overlaps another set or lies outside the retained motion."
+      case .exportTooLarge:
+        "This session exceeds the supported 2 GiB ZIP limit. The raw files were kept."
+      }
+    }
   }
 }

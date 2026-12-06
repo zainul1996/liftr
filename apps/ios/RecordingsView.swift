@@ -6,12 +6,11 @@ struct ShareFiles: Identifiable {
   let id = UUID()
   let urls: [URL]
 }
-
 struct NativeShareSheet: UIViewControllerRepresentable {
   let urls: [URL]
   func makeUIViewController(context: Context) -> UIActivityViewController {
     let controller = UIActivityViewController(activityItems: urls, applicationActivities: nil)
-    controller.view.accessibilityIdentifier = "recording.shareSheet"
+    controller.view.accessibilityIdentifier = "session.shareSheet"
     return controller
   }
   func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
@@ -19,120 +18,130 @@ struct NativeShareSheet: UIViewControllerRepresentable {
 
 struct RecordingsView: View {
   @EnvironmentObject private var library: PhoneLibrary
-  @State private var share: ShareFiles?
-  @State private var isExporting = false
-
   var body: some View {
     NavigationStack {
       List {
         Section {
-          VStack(alignment: .leading, spacing: 8) {
+          VStack(alignment: .leading, spacing: 12) {
             #if DEBUG && targetEnvironment(simulator)
               if SimulatorTestSupport.enabled {
                 Text("SYNTHETIC UI TEST DATA").font(.caption.bold()).foregroundStyle(.orange)
                   .accessibilityIdentifier("test.syntheticBadge")
               }
             #endif
-            Text("LIFT MORE. LOG LESS.").font(.caption.weight(.bold)).tracking(2).foregroundStyle(
-              Color.liftrLime)
-            Text("Your movement,\nready to review.").font(.largeTitle.weight(.bold))
-            Label(library.syncStatus, systemImage: "applewatch").font(.footnote).foregroundStyle(
-              .secondary)
+            Label(library.syncStatus, systemImage: "applewatch").font(.subheadline)
+              .foregroundStyle(.secondary).accessibilityIdentifier("session.connection")
+            if library.receivedCount > 0 {
+              Label(
+                "\(library.receivedCount) received while LIFTR is open",
+                systemImage: "checkmark.circle"
+              )
+              .font(.caption).foregroundStyle(Color.liftrLime)
+            }
+            Text("Start on your Watch. Review and share here.").font(.headline)
+              .fixedSize(horizontal: false, vertical: true)
             if library.damagedRecordingCount > 0 {
               Label(
-                "\(library.damagedRecordingCount) recording file(s) need recovery. Other recordings remain available.",
+                "\(library.damagedRecordingCount) recording file(s) need recovery. Other sessions remain available.",
                 systemImage: "exclamationmark.triangle"
-              )
-              .font(.footnote).foregroundStyle(.orange)
+              ).font(.footnote).foregroundStyle(.orange)
             }
-          }.padding(.vertical, 12).listRowBackground(Color.clear)
+          }.padding(.vertical, 8).listRowBackground(Color.clear)
         }
-        if library.recordings.isEmpty {
+        if library.sessions.isEmpty {
           Section {
-            ContentUnavailableView(
-              "Ready for your first set", systemImage: "waveform.path",
-              description: Text(
-                "Record a labelled set on your Watch. Keep LIFTR installed on both devices. Transfers arrive here when the system delivers them."
-              ))
+            if library.isLoading {
+              ProgressView("Loading sessions")
+            } else {
+              ContentUnavailableView(
+                "Ready for your first session", systemImage: "applewatch",
+                description: Text(
+                  "Open LIFTR on your Watch and start a session. Saved motion and labels arrive here when your paired devices can connect."
+                )
+              )
+              .accessibilityIdentifier("sessions.empty")
+            }
           }.listRowBackground(Color.clear)
         } else {
-          Section("On this iPhone · \(library.recordings.count)") {
-            ForEach(library.recordings) { original in
-              let metadata = library.displayedMetadata(original)
+          Section("On this iPhone · \(library.sessions.count)") {
+            ForEach(library.sessions) { session in
               NavigationLink {
-                RecordingDetailView(original: original)
+                SessionDetailView(sessionID: session.id)
               } label: {
-                VStack(alignment: .leading, spacing: 5) {
-                  Text(exerciseName(metadata.exerciseID)).font(.headline)
-                  HStack {
-                    Text(metadata.startedAt, style: .date)
-                    Spacer()
-                    Text(metadata.actualReps.map { "\($0) reps" } ?? "Reps unknown")
-                    if let weight = metadata.weightKG {
-                      Text(weight, format: .number.precision(.fractionLength(0...1))) + Text(" kg")
-                    }
+                VStack(alignment: .leading, spacing: 8) {
+                  Text(session.title).font(.headline).lineLimit(2)
+                  Text(
+                    session.startedAt,
+                    format: .dateTime.weekday(.abbreviated).month(.abbreviated).day().hour()
+                      .minute()
+                  )
+                  .font(.caption).foregroundStyle(.secondary)
+                  HStack(spacing: 12) {
+                    Label(session.duration.sessionDuration, systemImage: "clock")
+                    Text("\(session.setCount) labelled \(session.setCount == 1 ? "set" : "sets")")
                   }.font(.caption).foregroundStyle(.secondary)
-                  if library.reviewCount(for: metadata.id) > 0 {
-                    Label("Reviewed on iPhone", systemImage: "checkmark.circle").font(.caption2)
-                      .foregroundStyle(Color.liftrLime)
+                  if library.readySessionIDs.contains(session.id) {
+                    Label("Saved on this iPhone", systemImage: "checkmark.circle.fill")
+                      .font(.caption2).foregroundStyle(Color.liftrLime)
+                  } else {
+                    Label("Waiting for session details", systemImage: "arrow.triangle.2.circlepath")
+                      .font(.caption2).foregroundStyle(.orange)
                   }
-                  if metadata.status == .interrupted {
-                    Label("Interrupted recording", systemImage: "exclamationmark.triangle").font(
-                      .caption2
-                    ).foregroundStyle(.orange)
+                  if session.hasInterruptedRecording {
+                    Label(
+                      "Interrupted · review before using", systemImage: "exclamationmark.triangle"
+                    )
+                    .font(.caption2).foregroundStyle(.orange)
                   }
-                }.padding(.vertical, 4)
-              }.accessibilityIdentifier("recording.row.\(original.id.uuidString)")
+                }.padding(.vertical, 7)
+              }.accessibilityIdentifier("session.row.\(session.id.uuidString)")
             }
           }
         }
-      }
-      .navigationTitle("LIFTR")
-      .toolbar {
-        ToolbarItem(placement: .topBarTrailing) {
-          Button {
-            Task { await exportAll() }
-          } label: {
-            if isExporting { ProgressView() } else { Image(systemName: "square.and.arrow.up") }
-          }.disabled(library.recordings.isEmpty || isExporting).accessibilityLabel(
-            "Export all recordings")
+      }.navigationTitle("Sessions")
+        .refreshable { await library.refreshConnection() }
+        .toolbar {
+          ToolbarItem(placement: .topBarTrailing) {
+            Button {
+              Task { await library.refreshConnection() }
+            } label: {
+              if library.isLoading { ProgressView() } else { Image(systemName: "arrow.clockwise") }
+            }.accessibilityLabel("Refresh sessions").accessibilityIdentifier("sessions.refresh")
+          }
         }
-      }
-      .refreshable { await library.refresh() }
-      .sheet(item: $share) { NativeShareSheet(urls: $0.urls) }
     }
-  }
-
-  private func exportAll() async {
-    isExporting = true
-    defer { isExporting = false }
-    do {
-      share = ShareFiles(urls: try await library.exportURLs(for: library.recordings.map(\.id)))
-    } catch { library.errorMessage = "Export failed: \(error.localizedDescription)" }
   }
 }
 
 func exerciseName(_ id: String?) -> String {
-  guard let id else { return "Continuous recording" }
+  guard let id else { return "Unlabelled" }
   return ExerciseLibrary.find(id: id)?.name ?? id
 }
-
+extension TimeInterval {
+  var sessionDuration: String {
+    guard isFinite, self >= 0, self < Double(Int.max) else { return "Duration unknown" }
+    let total = Int(self)
+    if total >= 3600 { return "\(total / 3600)h \((total % 3600) / 60)m" }
+    if total >= 60 { return "\(total / 60)m \(total % 60)s" }
+    return "\(total)s"
+  }
+}
 struct ExerciseListView: View {
   var body: some View {
     NavigationStack {
       List {
         Section {
           Text(
-            "Run 1 collects labelled motion. Automatic recognition will be evaluated after real gym recordings are available."
+            "Choose the exercise you actually performed. App suggestions are experimental; every exercise supports manual labels."
           )
           .font(.subheadline).foregroundStyle(.secondary)
         }
-        Section("Your exercise library") {
+        Section("Exercise library") {
           ForEach(ExerciseLibrary.all) { exercise in
             VStack(alignment: .leading, spacing: 5) {
               Text(exercise.name).font(.headline)
               Text(exercise.equipment).font(.caption).foregroundStyle(.secondary)
-              Text("Manual labelling").font(.caption2).foregroundStyle(Color.liftrLime)
+              Text("Manual labels available").font(.caption2).foregroundStyle(Color.liftrLime)
             }.padding(.vertical, 4)
           }
         }
@@ -140,37 +149,38 @@ struct ExerciseListView: View {
     }
   }
 }
-
 struct PhoneSettingsView: View {
   @EnvironmentObject private var library: PhoneLibrary
   var body: some View {
     NavigationStack {
       List {
-        Section("Connection") {
-          LabeledContent("Watch", value: library.syncStatus)
-          Button("Refresh recordings") { Task { await library.refresh() } }
+        Section("Apple Watch connection") {
+          LabeledContent("Status", value: library.syncStatus)
+          Button("Refresh sessions") { Task { await library.refreshConnection() } }
           Text(
-            "Background file transfers need paired physical devices. Keep both apps installed. A disconnected phone does not stop Watch recording."
+            "Transfers need paired physical devices. Keep both apps installed. Your Watch keeps recording when the phone is disconnected."
           )
           .font(.footnote).foregroundStyle(.secondary)
         }
-        Section("Your data") {
+        Section("Private by default") {
           Text(
-            "LIFTR has no account or backend. Intentional recordings stay in local app storage until you choose to export them."
+            "There is no account or backend. Session data stays in local app storage until you choose to export it."
           )
           Text(
-            "Delete individual recordings from their detail screen. This removes the iPhone copy. Watch copies, exported files and system backups are separate."
+            "Export one ZIP from a session. Choose Save to Files to keep a backup, or share it with a destination you trust."
           )
           Text(
-            "Export uses the system share sheet. Choose Save to Files to keep a dataset, or another destination you trust."
+            "Deleting a session removes this iPhone's copy and prevents automatic retries from restoring it. Watch copies, shared exports and system backups remain separate."
           )
         }.font(.subheadline)
-        Section("Research mode") {
+        Section("Experimental tracking") {
           Text(
-            "This build collects training labels. It does not predict exercises or count repetitions automatically. Enter the repetitions you actually completed."
+            "App suggestions can miss or add movements. Confirm the exercise and your actual reps when you know them. Leave uncertain counts unknown."
           )
-          .font(.subheadline).foregroundStyle(.secondary)
-        }
+          Text(
+            "Raw motion covers the whole recorded session. Time outside your labelled sets stays unlabelled."
+          )
+        }.font(.subheadline).foregroundStyle(.secondary)
       }.navigationTitle("Settings")
     }
   }

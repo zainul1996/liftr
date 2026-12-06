@@ -3,10 +3,11 @@ import SwiftUI
 @main
 struct LIFTRPhoneApp: App {
   @StateObject private var library = PhoneLibrary()
+  @Environment(\.scenePhase) private var scenePhase
   var body: some Scene {
     WindowGroup {
       TabView {
-        RecordingsView().tabItem { Label("Recordings", systemImage: "waveform.path") }
+        RecordingsView().tabItem { Label("Sessions", systemImage: "clock.arrow.circlepath") }
         ExerciseListView().tabItem { Label("Exercises", systemImage: "dumbbell") }
         PhoneSettingsView().tabItem { Label("Settings", systemImage: "gearshape") }
       }
@@ -14,6 +15,9 @@ struct LIFTRPhoneApp: App {
       .tint(.liftrLime)
       .preferredColorScheme(.dark)
       .task { await library.refresh() }
+      .onChange(of: scenePhase) { _, value in
+        if value == .active { Task { await library.refresh() } }
+      }
       .alert(
         "LIFTR",
         isPresented: Binding(

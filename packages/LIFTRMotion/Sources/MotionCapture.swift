@@ -21,7 +21,7 @@ public final class MotionCapture: @unchecked Sendable {
     lock.lock()
     defer { lock.unlock() }
     guard activeToken == token, let writer else { return nil }
-    try writer.append(sample)
+    guard try writer.append(sample) else { return nil }
     return writer.quality
   }
   public func stop() -> MotionQuality {

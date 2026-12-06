@@ -37,3 +37,14 @@ reviews-recovery-*.json
 # Private staged deletion files
 *.liftr-deleting
 *.metadata-deleting
+
+# Private session pilot evidence and exports
+*.events.jsonl
+*.journal.json
+*.registered.json
+*.deleted.json
+*.session-deleted.json
+*.transfer-journal
+*.torn
+*.liftr.zip
+*.exporting

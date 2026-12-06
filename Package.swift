@@ -5,6 +5,7 @@ let package = Package(
   name: "LIFTR",
   platforms: [.iOS(.v17), .watchOS(.v10), .macOS(.v14)],
   products: [
+    .executable(name: "liftr-session-benchmark", targets: ["LIFTRSessionBenchmark"]),
     .executable(name: "liftr-schema-fixture", targets: ["LIFTRSchemaFixture"]),
     .library(name: "LIFTRCore", targets: ["LIFTRCore"]),
     .library(name: "LIFTRPersistence", targets: ["LIFTRPersistence"]),
@@ -13,7 +14,8 @@ let package = Package(
   ],
   targets: [
     .executableTarget(
-      name: "LIFTRSchemaFixture", dependencies: ["LIFTRCore"], path: "tests/swift/SchemaFixture"),
+      name: "LIFTRSchemaFixture", dependencies: ["LIFTRCore", "LIFTRPersistence"], path: "tests/swift/SchemaFixture"),
+    .executableTarget(name:"LIFTRSessionBenchmark",dependencies:["LIFTRCore","LIFTRPersistence","LIFTRMotion"],path:"tests/swift/SessionBenchmark"),
     .target(name: "LIFTRCore", path: "packages/LIFTRCore/Sources"),
     .target(
       name: "LIFTRPersistence", dependencies: ["LIFTRCore"],

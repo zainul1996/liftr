@@ -20,8 +20,16 @@ import json,os,subprocess,sys
 kind=sys.argv[1]
 version="-".join(sys.argv[2].split(".")[:2])
 data=json.load(open(".build/ui/available-devices.json"))
-for runtime,devices in sorted(data["devices"].items(),reverse=True):
-    if not runtime.endswith("."+kind+"-"+version): continue
+sdk_version=tuple(int(x) for x in sys.argv[2].split(".")[:2])
+def runtime_version(item):
+    suffix=item[0].rsplit("."+kind+"-",1)
+    if len(suffix)!=2: return ()
+    try: return tuple(int(x) for x in suffix[1].split("-"))
+    except ValueError: return ()
+minimum=(10,0) if kind=="watchOS" else (17,0)
+choices=[item for item in data["devices"].items() if minimum <= runtime_version(item)[:2] <= sdk_version]
+choices.sort(key=lambda item:(runtime_version(item)[:2]==sdk_version,runtime_version(item)),reverse=True)
+for runtime,devices in choices:
     preferred="Apple Watch Series 11 (46mm)" if kind=="watchOS" else "iPhone 17 Pro"
     for device in sorted(devices,key=lambda d:d["name"]!=preferred):
         if device.get("isAvailable") and ((kind=="watchOS" and "Watch" in device["name"]) or (kind=="iOS" and "iPhone" in device["name"])):
@@ -32,32 +40,28 @@ for runtime,devices in sorted(data["devices"].items(),reverse=True):
             else:
                 print(device["udid"])
             sys.exit(0)
-sys.exit("No available matching simulator. Install its runtime in Xcode first.")
+sys.exit("No available compatible simulator. Install a runtime in Xcode or pass an explicit dedicated simulator UUID.")
 ' "$LIFTR_UI_KIND" "$LIFTR_UI_OS_VERSION")"
 fi
 # Match the explicit prebooted-device setup used by local native UI QA.
 "${LIFTR_PYTHON:-python3.13}" - "$LIFTR_UI_UDID" <<'PYBOOT'
 import subprocess,sys
 process=subprocess.Popen(["xcrun","simctl","bootstatus",sys.argv[1],"-b"])
-for elapsed in (30,60,90):
+for elapsed in range(30,301,30):
     try:
         result=process.wait(timeout=30)
         if result: raise SystemExit(result)
         break
     except subprocess.TimeoutExpired:
-        print("Simulator readiness still pending after "+str(elapsed)+"s of a 90s budget",flush=True)
+        print("Simulator readiness still pending after "+str(elapsed)+"s of a 300s budget",flush=True)
 else:
     process.kill()
     process.wait(timeout=10)
-    raise SystemExit("Simulator did not finish booting within 90s; native tests were not started")
+    raise SystemExit("Simulator did not finish booting within 300s; native tests were not started")
 PYBOOT
 # The tests reset only their explicit LIFTR-UI-Tests sandbox on this simulator.
-# The existing-archive upgrade method is a separate manual QA case: restore the
-# prior-version synthetic archive before running that method with -only-testing.
+# All current phone migration fixtures are self-contained synthetic inputs.
 LIFTR_UI_EXTRA=("-only-testing:$LIFTR_UI_SCHEME")
-if [[ "$LIFTR_UI_PLATFORM" == ios ]]; then
-  LIFTR_UI_EXTRA+=('-skip-testing:LIFTRPhoneUITests/LIFTRPhoneUITests/testExistingLegacyReviewMigratesWithoutChangingLabelsOrRaw')
-fi
 if xcodebuild -project LIFTR.xcodeproj -scheme "$LIFTR_UI_SCHEME" \
   -destination "platform=$LIFTR_UI_DEST,id=$LIFTR_UI_UDID" \
   -derivedDataPath ".build/ui/$LIFTR_UI_PLATFORM" \

@@ -274,7 +274,7 @@ final class SQLitePersistenceTests: XCTestCase {
     let history = try await reopened.loadReviews()
     XCTAssertEqual(history[recording.id.uuidString], [value])
   }
-  func testCommittedDeletionFinishesStagedCleanupAndReimportClearsMarker() async throws {
+  func testCommittedDeletionFinishesStagedCleanupAndRejectsReimport() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     let store = try RecordingStore(directory: directory)
@@ -288,12 +288,12 @@ final class SQLitePersistenceTests: XCTestCase {
     XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
     let listed = try await reopened.list()
     XCTAssertTrue(listed.isEmpty)
-    // A previous cleanup may remain until this same UUID is reimported.
-    try Data("retained synthetic deletion".utf8).write(to: staged)
-    _ = try await reopened.save(recording)
-    XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
-    XCTAssertFalse(try index.deletionCommitted(id: recording.id))
-    try await reopened.delete(id: recording.id)
+    // A retry cannot resurrect the same UUID after explicit local deletion.
+    do {
+      _ = try await reopened.save(recording)
+      XCTFail("Deleted UUID restored")
+    } catch RecordingStore.StoreError.deleted {}
+    XCTAssertTrue(try index.deletionCommitted(id: recording.id))
     XCTAssertFalse(FileManager.default.fileExists(atPath: raw.path))
   }
 

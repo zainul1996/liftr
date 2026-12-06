@@ -1,84 +1,72 @@
-# Recording schema v1
+# Recording and session formats
 
-LIFTR exports one UTF-8 JSON file per recording, named `<UUID>.liftr.json`. The top-level fields are `metadata`, `samples`, and `annotations`. Swift `RecordingJSON` uses ISO 8601 dates. Optional Swift values may be absent rather than JSON null. The source of truth is `packages/LIFTRCore/Sources/Models.swift`.
+The Swift source of truth is `packages/LIFTRCore/Sources/Models.swift` and `SessionModels.swift`. Schema 1 remains readable. New pilot recordings use schema 2, taxonomy 2 and optional session/event fields; unknown future schemas are rejected.
 
-Raw recording files remain separate from structured metadata, review history and transfer acknowledgements in the local `recording-index.sqlite` database. Only `*.liftr.json` files are training/export inputs. Do not commit raw recordings, exports or health data.
+## Immutable raw file
 
-## Metadata
+`<recording-UUID>.liftr.json` contains `metadata`, `samples` and original `annotations`. Raw samples are written incrementally and never rewritten by phone review. Optional Swift fields may be absent rather than null.
 
-| Field | Meaning |
-| --- | --- |
-| `id` | Stable recording UUID, retained across retries and review exports |
-| `participantID` | App-generated persistent pseudonymous UUID, never an Apple Account identifier |
-| `sessionID` | Gym recording-session UUID, used for held-out session splits |
-| `exerciseID` | Stable taxonomy ID, optional for continuous or interrupted recordings |
-| `equipment` | Machine/equipment description, kept separately from exercise identity |
-| `weightKG` | Optional entered load in kilograms, never inferred from motion |
-| `actualReps` | Entered ground truth, optional when unknown or interrupted |
-| `startedAt`, `endedAt` | ISO 8601 wall-clock dates, not sensor timestamps |
-| `watchWrist` | Configured wrist |
-| `watchModel`, `watchOSVersion` | Capture-device information |
-| `sensorConfiguration` | Target rate, units, coordinate frame and timestamp convention |
-| `schemaVersion`, `taxonomyVersion` | Both `1` for this schema |
-| `labelReviewStatus` | `unreviewed`, `reviewed`, or `corrected` |
-| `mode` | `set` or `continuous` |
-| `status` | `complete` or `interrupted` |
+Every sample has monotonic `timestamp` (seconds since Watch boot), `userAcceleration` and `gravity` (`x,y,z` in g), `rotationRate` (`x,y,z` in rad/s), and attitude quaternion (`x,y,z,w`). The coordinate-frame string is `CMDeviceMotion device axes, xArbitraryZVertical reference frame`; target rate starts at 50 Hz. Actual rate and gaps come from timestamps. These quantities do not measure absolute wrist height, body-relative position or weight.
 
-A complete labelled set requires an exercise, equipment and actual rep count for validator acceptance. Zero reps means an explicit zero, not an unknown count. Use an interrupted recording or a continuous unlabelled interval for data without set-level ground truth.
+Metadata retains recording/session UUIDs, app-generated participant pseudonym, wall-clock start/end, wrist/model/OS, sensor configuration, schema/taxonomy versions, review status, mode and interruption status. ISO 8601 encoding preserves milliseconds; the decoder also accepts old whole-second dates. Monotonic timestamps remain the alignment authority within a recording; clocks from different boots are not interchangeable.
 
-## Raw samples
+Schema 2 adds `sessionInfo`: optional title, timezone, wall-clock/monotonic anchors, app/detector versions, numeric detector configuration, taxonomy snapshot, optional crown orientation and sensor availability, experimental-pilot flag and explicit synthetic marker. A custom stable exercise ID must exist in the recorded snapshot or current library. A file with an unknown future schema is not accepted as a generic fallback.
 
-Every sample contains the following fields.
+## Human annotations
 
-| Field | Shape and units |
-| --- | --- |
-| `timestamp` | Monotonic seconds since device boot from Core Motion |
-| `userAcceleration` | `{x,y,z}`, acceleration with gravity removed, in g |
-| `rotationRate` | `{x,y,z}`, radians per second |
-| `gravity` | `{x,y,z}`, in g |
-| `attitude` | Quaternion `{x,y,z,w}`, approximately unit length |
+A `SetAnnotation` has a stable UUID, exercise ID, sample-aligned start/end, optional reps, weight, machine variant, optional rep boundaries and optional provenance:
 
-The initial `sensorConfiguration` is `targetHz: 50`, `accelerationUnit: "g"`, `rotationRateUnit: "rad/s"`, `timestampUnit: "seconds_since_boot"`, and `coordinateFrame: "CMDeviceMotion device axes, xArbitraryZVertical reference frame"`.
+- `boundarySource`: `manualTap`, `estimatedConfirmed`, `manualCorrection` or `legacyUnknown`.
+- `startTapTimestamp` / `endTapTimestamp`: original exact tap times, separate from sample-aligned bounds.
+- `repCountSource`: `humanEntered`, `acceptedEstimate` or `unknown`. Missing means legacy/unspecified provenance.
+- `confirmedAt` and `proposalID` when applicable.
 
-The vectors retain Core Motion device axes. An arbitrary vertical reference frame does not make acceleration a wrist position or a travel direction. Do not integrate acceleration and treat the result as ground truth displacement.
+Unknown reps are absent/null, never a fabricated integer. A user accepting an estimate does not turn it into independently counted ground truth. Set totals do not imply per-rep timestamps. Labels must not overlap, and effective intervals must fit the actual retained raw timeline. Raw samples outside explicit intervals remain unlabelled context.
 
-Measure the actual sample rate from timestamps. Do not silently fill gaps, drop samples, normalise the raw data, or force exact 20 ms spacing. Boot-relative times cannot be compared across different device boots. Wall-clock duration is only a coarse consistency check.
+Phone corrections contain the full new label snapshot. `actualReps: null` and `weightKG: null` mean cleared/unknown, not unchanged. Editing labels preserves original timing provenance unless boundaries are explicitly changed. Recording-level legacy reviews apply only to legacy individual sets, never to every set in a continuous recording.
 
-## Set annotations
+## Independent append-only evidence
 
-Each annotation has `id`, `exerciseID`, `startTimestamp`, `endTimestamp`, optional `actualReps`, optional `weightKG`, and optional `repBoundaries`.
+A `SessionEvent` includes event/recording/session UUIDs, wall-clock creation date, optional Watch monotonic timestamp, origin, kind and optional annotation/proposal/context/title/note. Phone-origin events never use phone uptime as though it were Watch time.
 
-Annotation times share the raw sensor's monotonic timeline. Set intervals must be chronological and must not overlap. Samples outside explicit set annotations remain unlabelled context. Never label all continuous-session windows as the selected exercise.
+Events retain session start/end, manual taps, proposal creation, explicit confirmation/rejection, cancellation/continuation, exercise-context changes, renames and annotation corrections. `relatedProposalID` links cancellation/continuation to the original proposal. Continued, cancelled, rejected or already confirmed candidates cannot later be confirmed as fresh unanswered sets.
 
-Optional rep boundaries are precise manual annotations only when explicitly supplied. A set's total rep count does not provide individual rep locations. The schema does not assume whether an annotation scheme marks rep starts, ends, or whole cycles. Document that convention before using such annotations for evaluation.
+An `ExperimentalProposal` stores estimated boundaries, optional estimated reps, candidate IDs, method version, evidence, low-motion status and `candidateProvenance` (`independent`, `confirmedContext`, `manualContext`, `unknown`). Context-derived exercise choices are not sensor classifier predictions. Predictions never become human labels without a separate confirmation event.
 
-## iPhone review exports
+The app stores complete fsynced event lines in `<UUID>.events.jsonl` and structured copies in SQLite. Completed lines recover idempotently after a crash. A torn final line is retained separately before new lines are appended. UUID collisions with different payloads are errors. Interrupted annotations outside recovered raw bounds stay in the original evidence but are excluded from effective labels.
 
-The iPhone keeps received raw recording files unchanged. Review history lives in SQLite and follows submission order, even when the wall clock changes. Earlier JSON metadata, `reviews.json` and transfer-acknowledgement files migrate transactionally on open; successful migrations remove the legacy copies only after commit. Failed migrations retain their sources and show a warning. An export with reviews includes:
+## Delivery pair and readiness
 
-- `metadata` with the latest exercise, actual reps and weight.
-- `annotations` with the latest labels applied to the single set when it has one set annotation.
-- `originalMetadata` and `originalAnnotations` preserving the received labels.
-- `correctionHistory`, an ordered array of review UUID, `reviewedAt`, `exerciseID`, `actualReps` and `weightKG`.
+Final raw and a `SessionJournal` snapshot transfer separately. The journal contains schema 2 metadata, original events and the final raw SHA-256. Either arrival order survives relaunch. The receiver validates every raw sample with a bounded parser, verifies metadata/identity/hash agreement and commits every event before marking the journal digest complete.
 
-The recording UUID and sensor samples stay unchanged. Continuous-session annotation editing is not available in the initial iPhone review screen. Standard Swift decoders ignore the additional review fields. Training adapters must deliberately choose reviewed labels and preserve original predictions or labels for evaluation.
+A raw-only session shows **Waiting for session details**. A prepared journal file without a committed/recovered event digest is not complete. The iPhone acknowledges a schema 2 recording only after raw and matching journal are durable. A stale snapshot digest cannot acknowledge newer details. Schema 1 retains its raw-only delivery behavior.
 
-## Validation
+Snapshots sent through WatchConnectivity have immutable digest-based filenames, so a retry cannot change an already queued file. Explicit local deletion retains durable recording/session tombstones outside the rebuildable SQLite index. A deleted iPhone copy cannot be resurrected by a delayed Watch retry; the Watch receives a deletion receipt and keeps its own copy locally.
 
-Run these commands from the repository root with Python 3.13.
+## One session ZIP
+
+`<session-UUID>.liftr.zip` uses standard ZIP STORE, UTF-8 paths, CRC-32 and streamed writes. Native Foundation/CryptoKit plus the standard ZIP layout avoid a new runtime dependency. Archives are limited to **2 GiB total and 65,535 members**; ZIP64 and compression are not emitted.
+
+Each recording folder contains unchanged raw JSON, received journal, current event array, original JSONL when present, original annotations, effective annotations, sensor metadata, sampling-quality summary and legacy review history. The root `manifest.json` records stable identities, file paths, sizes and SHA-256 hashes. `checksums.sha256` covers every payload and the manifest; it excludes itself to avoid a recursive digest. File paths use UUIDs rather than user-entered titles.
+
+Export runs on the persistence actor, streams large files, and atomically replaces a disposable cached ZIP only after completion. A failed retry preserves the previous good export and all originals. Deleting a session removes its app-owned ZIP cache; user-saved Files copies remain separate.
+
+## Validate locally
 
 ```sh
-python3.13 ml/validation/validate_recording.py /path/to/recording.liftr.json
-python3.13 ml/validation/validate_recording.py /path/to/export-directory --json
+python3.13 ml/validation/validate_recording.py /path/to/session.liftr.zip --json
+python3.13 ml/validation/validate_recording.py /path/to/recording.liftr.json --json
 python3.13 -m unittest discover -s tests/python -v
 ```
 
-The validator exits with `0` for valid files, `1` for invalid files, and `2` for invalid CLI usage. It checks metadata, versions, stable exercise IDs, units, finite channels, monotonic time, annotation alignment and review consistency. It reports actual sample rate and sampling gaps. A gap is a warning, since rejecting all imperfect captures would hide data-quality problems. A passing schema check does not prove exercise labels or repetitions are accurate.
+The standard-library validator checks safe/unique ZIP paths, CRC, exact inventory, sizes/hashes, raw schema/units/finite samples/monotonic time, recorded taxonomy, identities, original-evidence preservation, effective annotation replay and provenance. Motion objects are decoded one at a time; only timing scalars are retained for exact interval diagnostics. Directory validation selects `*.liftr.json` and `*.liftr.zip`, excluding journals and databases. Exit codes are 0 valid, 1 invalid, 2 invalid CLI usage.
 
-Directory validation selects `*.liftr.json`, excluding metadata summaries. There are no Python package dependencies for validation. Real data inspection, resampling and model training are later work.
+The raw file's `labelReviewStatus` is immutable and may remain `unreviewed` after individual sets are confirmed. Training/evaluation adapters must inspect effective per-set events and `repCountSource`, not discard every labelled set because of the original session-level flag. Unlabelled rest/transitions remain context. Accepted estimates are not independent rep-error labels.
 
-## Local recovery and deletion
+Schema acceptance does not validate exercise truth, estimate accuracy or a rep count. Synthetic fixtures explicitly say `synthetic` and must never enter a production dataset.
 
-Raw-file deletion is staged alongside a SQLite transaction. On reopening, an uncommitted deletion restores the raw file; a committed deletion finishes its cleanup. Database locks or a staging failure retain the raw file and review history for retry. Unsupported future database versions are refused without downgrading them.
+## Storage recovery
 
-If SQLite explicitly reports a corrupt/non-database index, LIFTR preserves the database and its journal companions in `Index-Recovery-<UUID>` before rebuilding metadata from raw files. A visible warning explains that reviews and transfer acknowledgements may require recovery. These recovery files are private and can retain old labels; keep them local and include them when requesting storage recovery. Other database errors do not trigger a reset.
+SQLite stores metadata, events, reviews, delivery state and migration markers separately from raw files. Legacy JSON reviews/ACKs migrate transactionally and are removed only after commit. Review submission order is independent of wall-clock changes.
+
+Raw/session deletion stages files inside the SQLite transaction and restores them on failure. Durable tombstones protect against retry and index-rebuild resurrection. Corrupt SQLite is preserved with journal companions in a private `Index-Recovery-<UUID>` folder before rebuilding raw metadata and replaying durable event journals. Such recovery copies may contain historical review data and require deliberate retention. Ordinary locks/storage failures and unsupported future database versions do not trigger index reset.

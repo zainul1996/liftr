@@ -1,29 +1,36 @@
-# Run 1 architecture
+# Session pilot architecture
 
-The watch and iPhone apps share a local Swift package. LIFTRCore owns schema version 1 and the stable nine-exercise taxonomy. LIFTRPersistence stores canonical recordings under Application Support, using UUID filenames and atomic writes. LIFTRSync uses WatchConnectivity queued file transfers. LIFTRMotion collects and streams raw motion samples.
+The Watch owns continuous raw capture and the workout lifecycle. The phone owns session review and export. Both use native SwiftUI, shared Codable models, SQLite structured state and separate immutable raw files. There is no backend or production ML model.
 
-Each export is a standard UTF-8 JSON file with metadata, samples and annotations. A watch writer can append samples incrementally and add final metadata when the set finishes, so long recordings do not require one in-memory array. SQLite stores metadata, ordered review history and durable transfer acknowledgements; raw samples remain in separate immutable JSON files. Watch list/recovery reads metadata in bounded chunks. Legacy JSON sidecars migrate after a transactional commit. Raw deletion stages files together with a SQLite deletion marker, allowing rollback or cleanup after interruption.
+## Data path
 
-The watch starts a HealthKit strength-training workout to support collection while the display sleeps. Raw sensors use Core Motion, with target 50 Hz sampling and real monotonic timestamps. The app must measure actual rates. Accelerations are in g and angular velocities in radians per second. The xArbitraryZVertical frame describes device attitude; raw vector channels remain in device axes.
+1. Start an `HKWorkoutSession` and register the recording/session identity.
+2. Collect Core Motion device-motion samples on a serial queue. Accept finite ordered samples, stream them to disk, and pass accepted samples to a bounded causal experimental pipeline.
+3. Keep exact manual taps and algorithm proposals in the durable append-only event journal. Human labels and accepted estimates retain distinct provenance.
+4. After inactivity, present a possible set. Exercise context can narrow manual choices without pretending to classify the sensor signal. Continued/rejected/cancelled candidates remain evidence.
+5. End/finalize the raw file, retain unresolved/unlabelled context, and create the final hashed journal snapshot.
+6. Queue raw and immutable journal snapshots. The phone stages temporary WatchConnectivity URLs synchronously, validates/imports off the main actor, and acknowledges only the durable matching pair.
+7. Review via bounded cached previews and structured annotations/events. Export one streaming session ZIP with originals and effective labels.
 
-The phone imports transferred recording files, reviews labels and exports original JSON. Corrections must preserve the original recording. No backend, accounts, model inference or automatic recognition is implemented in Run 1.
+## Package boundaries
 
-## API references
+- `LIFTRCore`: domain, taxonomy, versioned session/evidence contracts and label reducer.
+- `LIFTRMotion`: streaming raw writer, capture lifetime guards, quality and experimental causal processing.
+- `LIFTRPersistence`: bounded parser, SQLite, append-only event durability, tombstones, pairing, preview cache, ZIP/CRC/SHA export.
+- `LIFTRSync`: activated WatchConnectivity file/user-info delivery, digest acknowledgements and retry.
+- `apps/watch` / `apps/ios`: platform UI and lifecycle adapters.
+- `ml/validation`: standard-library raw/session ZIP validation; no training in this pilot.
 
-- [Apple watchOS project setup](https://developer.apple.com/documentation/watchos-apps/setting-up-a-watchos-project)
-- [Core Motion device updates](https://developer.apple.com/documentation/coremotion/cmmotionmanager/startdevicemotionupdates(using:to:withhandler:))
-- [HealthKit workout sessions](https://developer.apple.com/documentation/healthkit/running-workout-sessions)
-- [WatchConnectivity file transfers](https://developer.apple.com/documentation/watchconnectivity/wcsession/transferfile(_:metadata:))
-- [XcodeGen project specification](https://github.com/yonaskolb/XcodeGen/blob/2.46.0/Docs/ProjectSpec.md)
+## Reliability decisions
 
-Apple requires paired physical devices for WatchConnectivity file transfer testing. Simulator compilation is a separate gate from device reliability.
+Raw JSON is immutable after finalization. Corrections are complete independent label snapshots. Event UUID collisions and raw payload conflicts are errors rather than silent overwrites. File/journal acknowledgement means both parts were verified and committed, not merely that a system transfer callback fired. Stable tombstones survive index rebuilding.
 
-## Native UI validation
+Long recordings never require a full raw sample array for import, list/detail, corrections or ZIP export. The parser buffers one sample and a capped waveform, the store caches up to eight previews, and hashing/ZIP copying use fixed chunks. Explicit autorelease scopes prevent Cocoa temporary read buffers accumulating through a long loop. The optional optimized synthetic benchmark measures the Mac implementation; it is not a Watch battery or hardware guarantee.
 
-`./scripts/test-ui.sh ios [simulator-UUID]` and `./scripts/test-ui.sh watch [simulator-UUID]` run native XCUITest on a dedicated simulator. If the UUID is omitted, the script selects an available iPhone or Watch simulator. Tests use explicit DEBUG-and-simulator-only launch flags, visibly synthetic device/participant identities, isolated `LIFTR-UI-Tests` storage and disabled test transport. These paths are absent from Release and physical-device builds. They verify UI, persistence, errors and exports; they do not validate real motion, HealthKit authorization, background behavior or paired delivery.
+ZIP STORE reuses the standard format with native file I/O and CryptoKit; Python `zipfile` independently verifies CRC and hashes. Compression and ZIP64 add no necessary pilot value, so the implementation enforces its 2 GiB/65,535-member limit. SwiftUI navigation, native UIKit sharing and Apple sensor/workout frameworks avoid external runtime libraries.
 
-The phone existing-archive upgrade method requires a separately restored, synthetic prior-version app archive and is excluded by the routine script. Portable SQLite tests exercise migration, rollback and reopen automatically. The upgrade QA procedure also runs that native method against the actual synthetic files exported by the earlier app build.
+## Validation boundaries
 
-[Apple Watch UI test setup](https://developer.apple.com/documentation/watchos-apps/setting-up-tests-for-your-watchos-app) describes the supported native runner. [File transfers](https://developer.apple.com/documentation/watchconnectivity/wcsession/transferfile(_:metadata:)) and [user-info transfers](https://developer.apple.com/documentation/watchconnectivity/wcsession/transferuserinfo(_:)) require physical-device validation; activation and successful local import precede acknowledgement.
+Causal processing cannot use whole-clip PCA, centered smoothing, future samples or hard-coded expected rep counts. Physical motion, interrupted capture, haptics, paired transfers and battery remain device gates. Synthetic tests can check state, event provenance and failure recovery, but cannot establish detection accuracy.
 
-CI retains Xcode 26.2/macOS 15 for package and application builds, and uses Xcode 26.4.1/macOS 26 for native UI checks, matching the executed local UI toolchain. The [hosted image inventory](https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md) lists that Xcode and its 26.4 runtimes. The UI script chooses a runtime matching the selected SDK rather than an arbitrary newer installed runtime.
+Official platform references: [Core Motion](https://developer.apple.com/documentation/coremotion/cmmotionmanager), [workout background/haptics](https://developer.apple.com/documentation/healthkit/running-workout-sessions), [file transfer](https://developer.apple.com/documentation/watchconnectivity/wcsession/transferfile(_:metadata:)), [native sharing](https://developer.apple.com/documentation/uikit/uiactivityviewcontroller).

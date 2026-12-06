@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate LIFTR v1 JSON exports. Uses only Python's standard library."""
+"""Validate LIFTR schema 1/2 recordings and self-contained session ZIPs. Uses only Python's standard library."""
 from __future__ import annotations
 
 import argparse
@@ -16,6 +16,7 @@ EXERCISES = frozenset({
     "machine_chest_press", "machine_shoulder_press", "cable_fly_high_low",
     "cable_fly_mid", "cable_fly_low_high", "dumbbell_bicep_curl",
     "machine_triceps_extension", "seated_leg_extension", "seated_leg_curl",
+    "machine_lateral_raise", "machine_pec_fly", "machine_rear_delt", "seated_row", "machine_lat_pulldown", "other",
 })
 COORDINATE_FRAME = "CMDeviceMotion device axes, xArbitraryZVertical reference frame"
 
@@ -85,11 +86,13 @@ def validate_recording(document: Any) -> ValidationReport:
             error(path, "must be an ISO 8601 timestamp with timezone")
             return None
 
+    known_exercises = set(EXERCISES)
+
     def exercise(value: Any, path: str, optional: bool = False) -> None:
         if value is None and optional:
             return
-        if not isinstance(value, str) or value not in EXERCISES:
-            error(path, "must be a stable exercise ID in taxonomy v1")
+        if not isinstance(value, str) or value not in known_exercises:
+            error(path, "must be a stable exercise ID in the recorded taxonomy")
 
     if not isinstance(document, dict):
         error("recording", "must be an object")
@@ -104,9 +107,55 @@ def validate_recording(document: Any) -> ValidationReport:
         uuid(metadata.get(key), f"metadata.{key}")
     for key in ("participantID", "watchWrist", "watchModel", "watchOSVersion"):
         nonempty(metadata.get(key), f"metadata.{key}")
-    for key in ("schemaVersion", "taxonomyVersion"):
-        if type(metadata.get(key)) is not int or metadata[key] != 1:
-            error(f"metadata.{key}", "only version 1 is supported")
+    schema = metadata.get("schemaVersion")
+    if type(schema) is not int or schema not in (1, 2):
+        error("metadata.schemaVersion", "only schema 1 or 2 is supported")
+    taxonomy = metadata.get("taxonomyVersion")
+    if type(taxonomy) is not int or taxonomy < 1 or (schema == 1 and taxonomy != 1):
+        error("metadata.taxonomyVersion", "schema 1 requires taxonomy 1; schema 2 requires a positive recorded version")
+    if schema == 2:
+        info = metadata.get("sessionInfo")
+        if not isinstance(info, dict):
+            error("metadata.sessionInfo", "schema 2 requires a session snapshot")
+            info = {}
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+        try:
+            ZoneInfo(info.get("timeZoneIdentifier", ""))
+        except (ZoneInfoNotFoundError, TypeError, ValueError):
+            error("metadata.sessionInfo.timeZoneIdentifier", "must identify a real timezone")
+        nonempty(info.get("appVersion"), "metadata.sessionInfo.appVersion")
+        for key in ("synthetic", "pilotEnabled"):
+            if type(info.get(key)) is not bool:
+                error("metadata.sessionInfo." + key, "must be Boolean")
+        for key in ("startedMonotonicTimestamp", "endedMonotonicTimestamp"):
+            number(info.get(key), "metadata.sessionInfo." + key, minimum=0, optional=True)
+        snapshot = info.get("taxonomySnapshot")
+        if not isinstance(snapshot, list) or not snapshot:
+            error("metadata.sessionInfo.taxonomySnapshot", "must be a nonempty taxonomy snapshot")
+        else:
+            seen_ids = set()
+            for index, item in enumerate(snapshot):
+                path = f"metadata.sessionInfo.taxonomySnapshot[{index}]"
+                if not isinstance(item, dict):
+                    error(path, "must be an object")
+                    continue
+                for key in ("id", "name", "equipment"):
+                    nonempty(item.get(key), path + "." + key)
+                identity = item.get("id")
+                if isinstance(identity, str):
+                    if identity in seen_ids:
+                        error(path + ".id", "duplicate taxonomy ID")
+                    seen_ids.add(identity)
+                    known_exercises.add(identity)
+                if item.get("capability") not in ("manual", "assisted", "automatic"):
+                    error(path + ".capability", "unknown capability")
+        config_values = info.get("detectorConfiguration")
+        if config_values is not None:
+            if not isinstance(config_values, dict):
+                error("metadata.sessionInfo.detectorConfiguration", "must be an object")
+            else:
+                for key, value in config_values.items():
+                    number(value, "metadata.sessionInfo.detectorConfiguration." + key)
     for key, allowed in {
         "labelReviewStatus": {"unreviewed", "reviewed", "corrected"},
         "mode": {"set", "continuous"}, "status": {"complete", "interrupted"},
@@ -119,7 +168,7 @@ def validate_recording(document: Any) -> ValidationReport:
     number(metadata.get("weightKG"), "metadata.weightKG", minimum=0, optional=True)
     number(metadata.get("actualReps"), "metadata.actualReps", minimum=0, integer=True, optional=True)
     if metadata.get("mode") == "set" and metadata.get("status") == "complete":
-        if metadata.get("actualReps") is None:
+        if schema == 1 and metadata.get("actualReps") is None:
             error("metadata.actualReps", "complete labelled sets need an actual rep count")
         nonempty(metadata.get("equipment"), "metadata.equipment")
     started = date(metadata.get("startedAt"), "metadata.startedAt")
@@ -129,7 +178,9 @@ def validate_recording(document: Any) -> ValidationReport:
     if metadata.get("status") == "interrupted":
         report.warnings.append("Interrupted recording: inspect before using for training.")
     if metadata.get("labelReviewStatus") == "unreviewed":
-        report.warnings.append("Labels have not been reviewed.")
+        report.warnings.append(
+            "Raw recording metadata remains unreviewed; use per-set confirmation/correction provenance. Unlabelled session time remains context."
+            if schema == 2 else "Legacy recording labels have not been reviewed.")
     config = metadata.get("sensorConfiguration")
     if not isinstance(config, dict):
         error("metadata.sensorConfiguration", "must be an object")
@@ -202,6 +253,12 @@ def validate_recording(document: Any) -> ValidationReport:
         good_end = number(end, path + ".endTimestamp", minimum=0)
         number(annotation.get("actualReps"), path + ".actualReps", minimum=0, integer=True, optional=True)
         number(annotation.get("weightKG"), path + ".weightKG", minimum=0, optional=True)
+        for key in ("startTapTimestamp", "endTapTimestamp"):
+            number(annotation.get(key), path + "." + key, minimum=0, optional=True)
+        if annotation.get("boundarySource") not in (None, "manualTap", "estimatedConfirmed", "manualCorrection", "legacyUnknown"):
+            error(path + ".boundarySource", "unknown boundary provenance")
+        if annotation.get("repCountSource") not in (None, "humanEntered", "acceptedEstimate", "unknown"):
+            error(path + ".repCountSource", "unknown count provenance")
         if good_start and good_end:
             if end <= start:
                 error(path, "set end must follow set start")
@@ -254,13 +311,25 @@ def validate_recording(document: Any) -> ValidationReport:
     return report
 
 
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key: " + key)
+        result[key] = value
+    return result
+
+
 def validate_file(path: Path) -> ValidationReport:
     try:
+        if path.suffix == ".zip":
+            from validate_session import validate_session_zip
+            return validate_session_zip(path)
+        from streaming_recording import validate_stream
         with path.open(encoding="utf-8") as source:
-            document = json.load(source)
-    except (OSError, ValueError) as exc:
+            return validate_stream(source)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
         return ValidationReport(errors=[f"file: {exc}"])
-    return validate_recording(document)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -270,7 +339,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     paths: list[Path] = []
     for path in args.paths:
-        paths.extend(sorted(path.glob("*.liftr.json")) if path.is_dir() else [path])
+        paths.extend(sorted([*path.glob("*.liftr.json"), *path.glob("*.liftr.zip")]) if path.is_dir() else [path])
     if not paths:
         parser.error("no .liftr.json recordings found")
     results = [(str(path), validate_file(path)) for path in paths]

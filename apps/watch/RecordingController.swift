@@ -1,4 +1,5 @@
 import Combine
+import CoreMotion
 import Darwin
 import Foundation
 import LIFTRCore
@@ -11,22 +12,30 @@ import WatchKit
 final class RecordingController: ObservableObject {
   enum Phase: Hashable { case ready, preparing, recording, review, saving, rest }
   @Published private(set) var phase: Phase = .ready
-  @Published var selectedExercise = ExerciseLibrary.all[0]
+  @Published var selectedExercise: ExerciseDefinition?
   @Published var actualReps = 0
   @Published var weightKG = 0.0
+  @Published var weightKnown = false
   @Published var equipmentVariant = ""
-  @Published var continuousMode = false
+  @Published var pilotEnabled = true
   @Published private(set) var isContinuousRecording = false
   @Published private(set) var continuousCaptureStopped = false
   @Published private(set) var annotatedSetCount = 0
   @Published private(set) var labelsLockedForSaveRetry = false
   @Published var errorMessage: String?
   @Published private(set) var quality = MotionQuality()
+  @Published private(set) var sessionStartedAt: Date?
+  @Published private(set) var sessionStoppedAt: Date?
   @Published private(set) var recordingStartedAt: Date?
   @Published private(set) var restStartedAt: Date?
   @Published private(set) var savedCount = 0
   @Published private(set) var recentRecordings: [RecordingMetadata] = []
   @Published private(set) var pendingDraftCount = 0
+  @Published private(set) var pendingProposal: ExperimentalProposal?
+  @Published private(set) var activityState = "Waiting for movement"
+  @Published private(set) var experimentalReps: Int?
+  @Published private(set) var endingRequested = false
+  @Published private(set) var walkingContext = "Walking context not yet available"
   let workout = WorkoutSessionController()
   let store: RecordingStore
   let transfer: RecordingTransfer
@@ -36,9 +45,30 @@ final class RecordingController: ObservableObject {
   private var pendingFinishedFile: URL?
   private var setStartTimestamp: TimeInterval?
   private var setEndTimestamp: TimeInterval?
+  private var endTapTimestamp: TimeInterval?
   private var activeSetExercise: ExerciseDefinition?
   private var annotations: [SetAnnotation] = []
+  private var pendingLabelEvent: SessionEvent?
+  private var pendingEndEvent: SessionEvent?
+  private var interruptionEvent: SessionEvent?
+  private var annotationID = UUID()
+  private var automaticReview = false
+  private var sessionRegistered = false
+  private var lastConfirmedExercise: ExerciseDefinition?
+  private var lastConfirmedAt: TimeInterval?
+  private var analysisDropped = 0
+  private var acceptedEstimatedCount = false
+  private var injectedLabelFailure = false
   private let draftDirectory: URL
+  private lazy var analysis = LiveMotionPipeline {
+    [weak self] recordingID, events, snapshot, dropped in
+    Task { @MainActor in
+      guard let self, self.metadata?.id == recordingID, !self.continuousCaptureStopped else {
+        return
+      }
+      await self.receiveAnalysis(events, snapshot: snapshot, dropped: dropped)
+    }
+  }
 
   init() throws {
     let directory = try RecordingStore.defaultDirectory()
@@ -49,13 +79,44 @@ final class RecordingController: ObservableObject {
     transfer = RecordingTransfer(store: store)
     draftDirectory = directory.deletingLastPathComponent().appendingPathComponent(
       "Drafts", isDirectory: true)
+    if let previous = UserDefaults.standard.string(forKey: "liftr.lastExercise") {
+      selectedExercise = ExerciseLibrary.find(id: previous)
+      if let weight = UserDefaults.standard.dictionary(forKey: "liftr.exerciseWeights")?[previous]
+        as? Double,
+        weight.isFinite, weight >= 0
+      {
+        weightKG = weight
+        weightKnown = true
+      }
+    }
+    #if DEBUG && targetEnvironment(simulator)
+      if SimulatorTestSupport.enabled { selectedExercise = nil }
+    #endif
+    let analysis = self.analysis
+    recorder.onAcceptedSample = { recordingID, sample in
+      // No main-actor hop at the sensor rate. The mailbox coalesces bounded analysis work.
+      analysis.accept(recordingID: recordingID, sample: sample)
+    }
     recorder.onUpdate = { [weak self] recordingID, quality in
       Task { @MainActor in
-        guard let self, self.metadata?.id == recordingID,
-          self.phase == .recording || (self.phase == .rest && self.isContinuousRecording),
+        guard let self, self.metadata?.id == recordingID, !self.continuousCaptureStopped,
           quality.sampleCount >= self.quality.sampleCount
         else { return }
         self.quality = quality
+      }
+    }
+    recorder.onActivityContext = { [weak self] recordingID, isWalking, note, timestamp in
+      analysis.setWalking(
+        recordingID: recordingID, isWalking: isWalking ?? false, timestamp: timestamp)
+      Task { @MainActor in
+        guard let self, self.metadata?.id == recordingID, !self.continuousCaptureStopped else {
+          return
+        }
+        self.walkingContext = note
+        if self.sessionRegistered {
+          try? await self.append(
+            kind: .note, origin: "systemActivityContext", timestamp: timestamp, note: note)
+        }
       }
     }
     recorder.onFailure = { [weak self] recordingID, message in
@@ -69,233 +130,443 @@ final class RecordingController: ObservableObject {
     Task { await refreshRecordings() }
   }
 
-  func startSet() async {
-    guard phase == .ready || phase == .rest else { return }
+  func startSession() async {
+    guard metadata == nil, phase == .ready || phase == .rest else { return }
+    guard !workout.isActive else {
+      errorMessage = "Finish the previous Health workout with End Session before starting another."
+      return
+    }
     phase = .preparing
     errorMessage = nil
-    let workoutWasActive = workout.isActive
+    var startedWorkout = false
     do {
-      if isContinuousRecording {
-        guard !continuousCaptureStopped else {
-          phase = .rest
-          errorMessage =
-            "Capture has stopped. End Workout to save this session before starting another set."
-          return
-        }
-        activeSetExercise = selectedExercise
-        setStartTimestamp = ProcessInfo.processInfo.systemUptime
-        actualReps = 0
-        recordingStartedAt = Date()
-        phase = .recording
-        return
-      }
-      if !workout.isActive {
-        sessionID = UUID()
-        try await workout.start()
-      }
-      if workout.isPaused { workout.resume() }
+      try await workout.start()
+      startedWorkout = true
+      sessionID = UUID()
+      lastConfirmedExercise = nil
+      lastConfirmedAt = nil
       let device = WKInterfaceDevice.current()
-      var participantID = Self.participantID()
-      #if DEBUG && targetEnvironment(simulator)
-        if SimulatorTestSupport.enabled { participantID = "synthetic-ui-test-never-train" }
-      #endif
+      let anchor = ProcessInfo.processInfo.systemUptime
+      let wall = Date()
       var machine = utsname()
       uname(&machine)
       var hardware = withUnsafeBytes(of: &machine.machine) {
         String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
       }
-      var recordedOSVersion = device.systemVersion
-      var recordedWrist = device.wristLocation == .left ? "left" : "right"
+      var participant = Self.participantID()
+      var wrist = device.wristLocation == .left ? "left" : "right"
+      var synthetic = false
       #if DEBUG && targetEnvironment(simulator)
         if SimulatorTestSupport.enabled {
           hardware = "synthetic-ui-test"
-          recordedOSVersion = "synthetic-ui-test"
-          recordedWrist = "synthetic"
+          participant = "synthetic-ui-test-never-train"
+          wrist = "synthetic"
+          synthetic = true
         }
       #endif
-      let metadata = RecordingMetadata(
-        participantID: participantID, sessionID: sessionID,
-        exerciseID: continuousMode ? nil : selectedExercise.id,
-        equipment: continuousMode
-          ? nil
-          : (equipmentVariant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? selectedExercise.equipment
-            : equipmentVariant.trimmingCharacters(in: .whitespacesAndNewlines)),
-        weightKG: continuousMode ? nil : weightKG, startedAt: Date(),
-        watchWrist: recordedWrist,
-        watchModel: hardware, watchOSVersion: recordedOSVersion,
-        mode: continuousMode ? .continuous : .set)
-      try recorder.start(directory: draftDirectory, metadata: metadata)
-      self.metadata = metadata
-      pendingFinishedFile = nil
-      labelsLockedForSaveRetry = false
-      actualReps = 0
-      quality = .init()
-      recordingStartedAt = metadata.startedAt
+      var info = SessionInformation(
+        startedMonotonicTimestamp: anchor,
+        appVersion: (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
+          as? String ?? "unknown")
+          + " ("
+          + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown")
+          + ")",
+        detectorVersion: pilotEnabled ? ExperimentalActivityDetector.version : nil,
+        pilotEnabled: pilotEnabled, synthetic: synthetic)
+      info.crownOrientation = device.crownOrientation == .left ? "left" : "right"
+      info.detectorConfiguration =
+        pilotEnabled ? ExperimentalActivityDetector.defaultParameterSnapshot : nil
+      info.sensorAvailability = [
+        "deviceMotion": synthetic ? "synthetic" : "requested",
+        "gyroAccelerationGravityQuaternion": synthetic ? "synthetic" : "CMDeviceMotion",
+        "walkingContext": CMMotionActivityManager.isActivityAvailable()
+          ? "optional system context" : "unavailable",
+        "heartRate": "not collected by LIFTR", "relativeAltitude": "not collected",
+      ]
+      let new = RecordingMetadata(
+        participantID: participant, sessionID: sessionID,
+        startedAt: wall, watchWrist: wrist, watchModel: hardware,
+        watchOSVersion: device.systemVersion,
+        schemaVersion: 2, taxonomyVersion: ExerciseLibrary.taxonomyVersion, mode: .continuous,
+        sessionInfo: info)
+      metadata = new
+      sessionStartedAt = wall
+      sessionStoppedAt = nil
       annotations = []
       annotatedSetCount = 0
+      quality = .init()
+      analysisDropped = 0
       continuousCaptureStopped = false
-      isContinuousRecording = continuousMode
-      if continuousMode {
-        restStartedAt = Date()
-        phase = .rest
-      } else {
-        activeSetExercise = selectedExercise
-        phase = .recording
-      }
+      pendingFinishedFile = nil
+      pendingEndEvent = nil
+      interruptionEvent = nil
+      if pilotEnabled { analysis.start(recordingID: new.id) }
+      try recorder.start(directory: draftDirectory, metadata: new)
+      try await store.registerRecording(new)
+      sessionRegistered = true
+      try await append(
+        kind: .sessionStarted, origin: "manual", timestamp: anchor,
+        note: "Continuous raw capture. Unmarked time is unknown. Experimental prompts need review.")
+      isContinuousRecording = true
+      restStartedAt = wall
+      phase = .rest
     } catch {
-      if !workoutWasActive && workout.isActive { try? await workout.finish() }
+      if let metadata { analysis.stop(recordingID: metadata.id) }
+      recorder.preserveDraft()
+      metadata = nil
+      sessionRegistered = false
+      isContinuousRecording = false
+      if startedWorkout { try? await workout.finish() }
       phase = .ready
-      errorMessage = error.localizedDescription
+      errorMessage =
+        "Session could not start. Any draft remains on Watch. \(error.localizedDescription)"
+      await refreshRecordings()
+    }
+  }
+
+  func selectExercise(_ exercise: ExerciseDefinition) {
+    selectedExercise = exercise
+    equipmentVariant = ""
+    let remembered =
+      UserDefaults.standard.dictionary(forKey: "liftr.exerciseWeights")?[exercise.id] as? Double
+    weightKnown = remembered.map { $0.isFinite && $0 >= 0 } ?? false
+    weightKG = weightKnown ? (remembered ?? 0) : 0
+    lastConfirmedExercise = nil
+    lastConfirmedAt = nil
+    if metadata != nil {
+      Task {
+        try? await append(
+          kind: .exerciseContextChanged, origin: "manualSelection",
+          timestamp: ProcessInfo.processInfo.systemUptime, exerciseID: exercise.id,
+          note: "Manual context, not an automatic exercise prediction.")
+      }
+    }
+  }
+
+  func startSet() async {
+    guard phase == .rest, isContinuousRecording, !continuousCaptureStopped else { return }
+    guard let selectedExercise else {
+      errorMessage = "Choose an exercise before marking a set."
+      return
+    }
+    let tap = ProcessInfo.processInfo.systemUptime
+    guard let recordingID = metadata?.id else { return }
+    phase = .preparing
+    do {
+      try await append(
+        kind: .manualSetStarted, origin: "manualTap", timestamp: tap,
+        exerciseID: selectedExercise.id,
+        note: "User start marker. It is not a verified first-rep boundary.")
+      guard metadata?.id == recordingID, !continuousCaptureStopped else { return }
+      setStartTimestamp = tap
+      setEndTimestamp = nil
+      endTapTimestamp = nil
+      activeSetExercise = selectedExercise
+      actualReps = 0
+      pendingLabelEvent = nil
+      labelsLockedForSaveRetry = false
+      annotationID = UUID()
+      automaticReview = false
+      recordingStartedAt = Date()
+      phase = .recording
+    } catch {
+      guard metadata?.id == recordingID else { return }
+      phase = .rest
+      errorMessage =
+        "Start marker could not be saved. Raw capture continues. \(error.localizedDescription)"
     }
   }
 
   func endSet() {
     guard phase == .recording else { return }
-    quality = isContinuousRecording ? recorder.snapshot() : recorder.stop()
-    setEndTimestamp = quality.lastTimestamp
-    if !isContinuousRecording { metadata?.endedAt = Date() }
+    quality = recorder.snapshot()
+    endTapTimestamp = ProcessInfo.processInfo.systemUptime
+    setEndTimestamp = quality.lastTimestamp.map { min($0, endTapTimestamp!) }
+    automaticReview = false
+    actualReps = 0
+    annotationID = UUID()
     phase = .review
-    if quality.sampleCount < 2 {
-      errorMessage =
-        "At least two sensor samples are needed. Keep this recording unfinished and try a longer set."
+  }
+
+  var reviewEstimatedReps: Int? {
+    guard let proposal = pendingProposal else { return nil }
+    if let start = setStartTimestamp, start > proposal.startTimestamp + 0.25 { return nil }
+    return proposal.estimatedReps
+  }
+  func useEstimatedReps() {
+    guard !labelsLockedForSaveRetry, let estimate = reviewEstimatedReps, estimate > 0 else {
+      return
+    }
+    actualReps = estimate
+    acceptedEstimatedCount = true
+  }
+
+  func enterActualReps(_ reps: Int) {
+    actualReps = reps
+    acceptedEstimatedCount = false
+  }
+  func enterWeight(_ weight: Double?) {
+    guard !labelsLockedForSaveRetry else { return }
+    weightKnown = weight.map { $0.isFinite && $0 >= 0 } ?? false
+    weightKG = weightKnown ? (weight ?? 0) : 0
+    if let selectedExercise, weightKnown {
+      var values = UserDefaults.standard.dictionary(forKey: "liftr.exerciseWeights") ?? [:]
+      values[selectedExercise.id] = weightKG
+      UserDefaults.standard.set(values, forKey: "liftr.exerciseWeights")
     }
   }
 
-  func saveSet() async {
-    guard phase == .review, var metadata, quality.sampleCount > 1,
-      actualReps > 0, weightKG.isFinite, weightKG >= 0
+  func saveSet(unknownReps: Bool = false) async {
+    guard phase == .review, let metadata, let exercise = selectedExercise ?? activeSetExercise
     else { return }
+    guard unknownReps || actualReps > 0 || pendingLabelEvent != nil else { return }
     phase = .saving
     errorMessage = nil
-    if isContinuousRecording {
-      guard let rawFirst = quality.firstTimestamp, let end = setEndTimestamp,
-        let requestedStart = setStartTimestamp, end > requestedStart
-      else {
-        phase = .review
-        errorMessage = "No motion samples fall inside this set. Keep it unfinished and try again."
-        return
-      }
-      let annotation = SetAnnotation(
-        exerciseID: activeSetExercise?.id ?? selectedExercise.id,
-        startTimestamp: max(rawFirst, requestedStart), endTimestamp: end,
-        actualReps: actualReps, weightKG: weightKG)
-      do {
-        let next = annotations + [annotation]
-        try recorder.checkpoint(annotations: next)
-        annotations = next
-        annotatedSetCount = next.count
-        savedCount += 1
-        restStartedAt = Date()
-        phase = .rest
-      } catch {
-        phase = .review
-        errorMessage =
-          "Set label could not be saved. Motion data remains on Watch. \(error.localizedDescription)"
-      }
-      return
-    }
-    if pendingFinishedFile == nil {
-      metadata.actualReps = actualReps
-      metadata.weightKG = weightKG
-      metadata.labelReviewStatus = .reviewed
-      metadata.endedAt = metadata.endedAt ?? Date()
-    }
     do {
-      let annotation = SetAnnotation(
-        exerciseID: metadata.exerciseID ?? selectedExercise.id,
-        startTimestamp: quality.firstTimestamp!, endTimestamp: quality.lastTimestamp!,
-        actualReps: actualReps, weightKG: weightKG)
-      let source: URL
-      if let pendingFinishedFile {
-        source = pendingFinishedFile
-      } else {
-        source = try recorder.finish(metadata: metadata, annotations: [annotation])
-        pendingFinishedFile = source
+      if pendingLabelEvent == nil {
+        quality = recorder.snapshot()
+        guard let first = quality.firstTimestamp, let last = quality.lastTimestamp,
+          let requestedStart = setStartTimestamp ?? pendingProposal?.startTimestamp,
+          let requestedEnd = setEndTimestamp ?? pendingProposal?.endTimestamp
+        else { throw LabelError.noSamples }
+        let start = max(first, requestedStart)
+        let end = min(last, requestedEnd)
+        guard end > start else { throw LabelError.noSamples }
+        let annotation = SetAnnotation(
+          id: annotationID, exerciseID: exercise.id,
+          startTimestamp: start, endTimestamp: end, actualReps: unknownReps ? nil : actualReps,
+          weightKG: weightKnown ? weightKG : nil,
+          equipment: equipmentVariant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? exercise.equipment : equipmentVariant,
+          boundarySource: automaticReview ? .estimatedConfirmed : .manualTap,
+          startTapTimestamp: setStartTimestamp, endTapTimestamp: endTapTimestamp,
+          confirmedAt: Date(), proposalID: pendingProposal?.id,
+          repCountSource: unknownReps
+            ? .unknown : (acceptedEstimatedCount ? .acceptedEstimate : .humanEntered))
+        pendingLabelEvent = SessionEvent(
+          recordingID: metadata.id, sessionID: sessionID,
+          monotonicTimestamp: ProcessInfo.processInfo.systemUptime,
+          kind: automaticReview ? .proposalConfirmed : .manualSetEnded,
+          origin: automaticReview ? "humanConfirmedExperimentalProposal" : "humanManualLabel",
+          annotation: annotation, proposal: pendingProposal, exerciseID: exercise.id,
+          note:
+            "Human exercise/set label. Reps \(unknownReps ? "unknown" : "explicitly confirmed"). Estimated boundary remains separate from tap and response times."
+        )
         labelsLockedForSaveRetry = true
       }
-      let destination = try await store.importFile(at: source, metadata: metadata)
-      transfer.enqueue(fileURL: destination, recordingID: metadata.id)
-      if source != destination { try? FileManager.default.removeItem(at: source) }
+      guard let event = pendingLabelEvent, let annotation = event.annotation else {
+        throw LabelError.noSamples
+      }
+      // The same event/annotation IDs are retried. A checkpoint failure cannot alter an already-durable label.
+      #if DEBUG && targetEnvironment(simulator)
+        if SimulatorTestSupport.enabled,
+          ProcessInfo.processInfo.environment["LIFTR_UI_TEST_LABEL_FAILURE_ONCE"] == "1",
+          !injectedLabelFailure
+        {
+          injectedLabelFailure = true
+          throw LabelError.syntheticPersistenceFailure
+        }
+      #endif
+      try await store.appendEvent(event)
+      guard self.metadata?.id == metadata.id else { return }
+      let next = annotations.filter { $0.id != annotation.id } + [annotation]
+      try recorder.checkpoint(annotations: next)
+      annotations = next
+      annotatedSetCount = next.count
       savedCount += 1
-      self.metadata = nil
-      pendingFinishedFile = nil
-      labelsLockedForSaveRetry = false
-      restStartedAt = Date()
+      lastConfirmedExercise = exercise
+      lastConfirmedAt = event.monotonicTimestamp
+      UserDefaults.standard.set(exercise.id, forKey: "liftr.lastExercise")
+      if let pendingProposal {
+        analysis.resolve(
+          recordingID: metadata.id, proposalID: pendingProposal.id, stillExercising: false)
+      }
+      clearSetReview()
+      restStartedAt = wallDate(for: annotation.endTimestamp)
       phase = .rest
-      await refreshRecordings()
+      if endingRequested { await finishWorkout() }
     } catch {
-      self.metadata = metadata
+      guard self.metadata?.id == metadata.id else { return }
       phase = .review
-      errorMessage = "Save failed. Your local recording is retained. \(error.localizedDescription)"
+      errorMessage =
+        "Label save failed. Raw motion is retained. Retry the same label. \(error.localizedDescription)"
     }
   }
 
-  func keepInterruptedDraft() {
-    guard pendingFinishedFile == nil else {
+  func stillExercising() async {
+    guard phase == .review, !labelsLockedForSaveRetry, let metadata else { return }
+    guard !continuousCaptureStopped else {
       errorMessage =
-        "This set is finalized. Retry Save Set before leaving. You can correct its labels on iPhone afterwards."
+        "Capture has stopped. Save this label or leave it unlabelled, then End Session."
       return
     }
-    if isContinuousRecording {
-      // Leave this interval unlabelled. Continuous raw recording keeps rest and transitions.
-      setStartTimestamp = nil
-      setEndTimestamp = nil
+    phase = .saving
+    if let pendingProposal {
+      do {
+        try await append(
+          kind: .proposalContinued, origin: "humanStillExercising",
+          timestamp: ProcessInfo.processInfo.systemUptime, relatedProposalID: pendingProposal.id,
+          note:
+            "Prompt dismissed. Manual start remains; suppress another prompt until fresh exercise-cycle evidence."
+        )
+      } catch {
+        guard self.metadata?.id == metadata.id else { return }
+        phase = .review
+        errorMessage =
+          "Response could not be saved. Raw capture continues. \(error.localizedDescription)"
+        return
+      }
+      guard self.metadata?.id == metadata.id, !continuousCaptureStopped else { return }
+      analysis.resolve(
+        recordingID: metadata.id, proposalID: pendingProposal.id, stillExercising: true)
+    }
+    pendingProposal = nil
+    setEndTimestamp = nil
+    endTapTimestamp = nil
+    automaticReview = false
+    endingRequested = false
+    phase = setStartTimestamp == nil ? .rest : .recording
+  }
+
+  func leaveIntervalUnlabelled() async {
+    guard phase == .review, !labelsLockedForSaveRetry, let metadata else { return }
+    phase = .saving
+    do {
+      try await append(
+        kind: pendingProposal == nil ? .note : .proposalRejected, origin: "humanRejected",
+        timestamp: ProcessInfo.processInfo.systemUptime, proposal: pendingProposal,
+        relatedProposalID: pendingProposal?.id,
+        note:
+          "User left this interval unlabelled. Do not use it as a confirmed exercise or negative example."
+      )
+      guard self.metadata?.id == metadata.id else { return }
+      if let pendingProposal {
+        analysis.resolve(
+          recordingID: metadata.id, proposalID: pendingProposal.id, stillExercising: false)
+      }
+      clearSetReview()
       restStartedAt = Date()
       phase = .rest
-      return
+      if endingRequested { await finishWorkout() }
+    } catch {
+      guard self.metadata?.id == metadata.id else { return }
+      phase = .review
+      errorMessage =
+        "Response could not be saved. Raw capture continues. \(error.localizedDescription)"
     }
-    recorder.preserveDraft()
-    metadata = nil
-    pendingFinishedFile = nil
-    phase = .rest
-    restStartedAt = Date()
-    Task { await refreshRecordings() }
   }
+
+  func stopCaptureForLabelRetry() async {
+    guard labelsLockedForSaveRetry, let metadata, !continuousCaptureStopped else { return }
+    quality = recorder.stop()
+    analysis.stop(recordingID: metadata.id)
+    continuousCaptureStopped = true
+    sessionStoppedAt = Date()
+    self.metadata?.endedAt = sessionStoppedAt
+    self.metadata?.status = .interrupted
+    self.metadata?.sessionInfo?.endedMonotonicTimestamp = quality.lastTimestamp
+    endingRequested = true
+    do { try await workout.finish() } catch {
+      errorMessage =
+        "Raw capture stopped and is retained. Health finish needs retry. \(error.localizedDescription)"
+    }
+  }
+
+  func keepInterruptedDraft() { Task { await leaveIntervalUnlabelled() } }
 
   func finishWorkout() async {
-    guard phase == .ready || phase == .rest else { return }
+    guard phase != .preparing && phase != .saving else { return }
+    if phase == .recording {
+      endingRequested = true
+      endSet()
+      return
+    }
+    if phase == .review {
+      endingRequested = true
+      return
+    }
     phase = .preparing
+    errorMessage = nil
     do {
-      if isContinuousRecording, var metadata {
-        if pendingFinishedFile == nil {
+      if var metadata {
+        if !continuousCaptureStopped {
           quality = recorder.stop()
-          metadata.endedAt = metadata.endedAt ?? Date()
+          analysis.stop(recordingID: metadata.id)
+          continuousCaptureStopped = true
+          metadata.endedAt = Date()
+          sessionStoppedAt = metadata.endedAt
+          metadata.sessionInfo?.endedMonotonicTimestamp = quality.lastTimestamp
           self.metadata = metadata
         }
-        continuousCaptureStopped = true
-        if pendingFinishedFile != nil || quality.sampleCount > 1 {
+        if let interruptionEvent { try await store.appendEvent(interruptionEvent) }
+        if pendingEndEvent == nil {
+          pendingEndEvent = SessionEvent(
+            recordingID: metadata.id, sessionID: sessionID,
+            monotonicTimestamp: quality.lastTimestamp, kind: .sessionEnded, origin: "manual",
+            note: "Raw capture stopped by user. Unmarked time remains unknown.")
+        }
+        if let pendingEndEvent { try await store.appendEvent(pendingEndEvent) }
+        if quality.sampleCount > 1 {
           let source: URL
           if let pendingFinishedFile {
             source = pendingFinishedFile
           } else {
             source = try recorder.finish(metadata: metadata, annotations: annotations)
             pendingFinishedFile = source
-            self.metadata = metadata
           }
           let destination = try await store.importFile(at: source, metadata: metadata)
           transfer.enqueue(fileURL: destination, recordingID: metadata.id)
+          await transfer.enqueueJournal(recordingID: metadata.id)
           if source != destination { try? FileManager.default.removeItem(at: source) }
         } else {
           recorder.preserveDraft()
         }
         self.metadata = nil
         pendingFinishedFile = nil
+        pendingEndEvent = nil
         isContinuousRecording = false
-        annotations = []
+        sessionRegistered = false
       }
       try await workout.finish()
+      sessionStartedAt = nil
+      endingRequested = false
+      clearSetReview()
       phase = .ready
+      lastConfirmedExercise = nil
+      lastConfirmedAt = nil
       await refreshRecordings()
     } catch {
-      phase = isContinuousRecording ? .rest : .ready
+      phase = .rest
       errorMessage =
-        isContinuousRecording
-        ? "Session save failed. Raw capture has stopped and is retained. Retry End Workout. \(error.localizedDescription)"
-        : "Motion recordings are saved. Health workout save failed: \(error.localizedDescription)"
+        "Session finish needs retry. Raw motion and saved labels remain on Watch. Retry End Session. \(error.localizedDescription)"
     }
   }
 
+  private func clearSetReview() {
+    setStartTimestamp = nil
+    setEndTimestamp = nil
+    endTapTimestamp = nil
+    activeSetExercise = nil
+    pendingProposal = nil
+    pendingLabelEvent = nil
+    labelsLockedForSaveRetry = false
+    automaticReview = false
+    actualReps = 0
+    acceptedEstimatedCount = false
+  }
+
+  private func append(
+    kind: SessionEventKind, origin: String, timestamp: TimeInterval?,
+    annotation: SetAnnotation? = nil, proposal: ExperimentalProposal? = nil,
+    exerciseID: String? = nil, relatedProposalID: UUID? = nil, note: String? = nil
+  ) async throws {
+    guard let metadata, !continuousCaptureStopped || origin == "humanRejected" else { return }
+    let event = SessionEvent(
+      recordingID: metadata.id, sessionID: sessionID,
+      monotonicTimestamp: timestamp, kind: kind, origin: origin, annotation: annotation,
+      proposal: proposal, exerciseID: exerciseID, note: note, relatedProposalID: relatedProposalID)
+    try await store.appendEvent(event)
+  }
   func deleteSavedRecording(id: UUID) async {
     guard metadata?.id != id, recentRecordings.contains(where: { $0.id == id }) else {
       errorMessage = "An active recording or unfinished draft cannot be deleted here."
@@ -310,7 +581,10 @@ final class RecordingController: ObservableObject {
     }
   }
 
-  func retryTransfers() async { await transfer.retryPending() }
+  func retryTransfers() async {
+    for recording in recentRecordings { await transfer.enqueueJournal(recordingID: recording.id) }
+    await transfer.retryPending()
+  }
 
   func recoverDrafts() async {
     guard phase == .ready || phase == .rest, !isContinuousRecording, metadata == nil else { return }
@@ -320,15 +594,22 @@ final class RecordingController: ObservableObject {
         at: draftDirectory, includingPropertiesForKeys: nil)) ?? []
     var recoveredCount = 0
     var failures = 0
+    var finalizedIDs = Set<UUID>()
     for completed in files where completed.lastPathComponent.hasSuffix(".liftr.json") {
       do {
         let recovered = try await store.recoverFinalizedDraft(at: completed)
         transfer.enqueue(fileURL: recovered.fileURL, recordingID: recovered.metadata.id)
+        await transfer.enqueueJournal(recordingID: recovered.metadata.id)
+        finalizedIDs.insert(recovered.metadata.id)
+        try DraftRecovery.removeStaleSidecars(
+          recordingID: recovered.metadata.id, directory: draftDirectory)
         if completed != recovered.fileURL { try FileManager.default.removeItem(at: completed) }
         recoveredCount += 1
       } catch { failures += 1 }
     }
     for metadataURL in files where metadataURL.lastPathComponent.hasSuffix(".draft.json") {
+      let stem = metadataURL.deletingPathExtension().deletingPathExtension().lastPathComponent
+      if let id = UUID(uuidString: stem), finalizedIDs.contains(id) { continue }
       let output = draftDirectory.appendingPathComponent(
         "Recovery-" + UUID().uuidString, isDirectory: true)
       do {
@@ -338,6 +619,7 @@ final class RecordingController: ObservableObject {
         let destination = try await store.importFile(
           at: recovered.fileURL, metadata: recovered.metadata)
         transfer.enqueue(fileURL: destination, recordingID: recovered.metadata.id)
+        await transfer.enqueueJournal(recordingID: recovered.metadata.id)
         let partial = metadataURL.deletingPathExtension().deletingPathExtension()
           .appendingPathExtension("partial")
         try? FileManager.default.removeItem(at: partial)
@@ -375,15 +657,199 @@ final class RecordingController: ObservableObject {
   }
 
   private func interrupt(_ message: String) {
-    if phase == .recording || isContinuousRecording {
+    if let metadata, !continuousCaptureStopped {
       quality = recorder.stop()
-      metadata?.endedAt = Date()
-      metadata?.status = .interrupted
-      continuousCaptureStopped = isContinuousRecording
-      if phase == .recording { phase = .review }
+      analysis.stop(recordingID: metadata.id)
+      self.metadata?.endedAt = Date()
+      sessionStoppedAt = self.metadata?.endedAt
+      self.metadata?.status = .interrupted
+      self.metadata?.sessionInfo?.endedMonotonicTimestamp = quality.lastTimestamp
+      continuousCaptureStopped = true
+      if phase == .recording {
+        setEndTimestamp = quality.lastTimestamp
+        phase = .review
+      } else if phase == .preparing {
+        phase = .rest
+      }
+      let event = SessionEvent(
+        recordingID: metadata.id, sessionID: metadata.sessionID,
+        monotonicTimestamp: quality.lastTimestamp, kind: .note, origin: "interruption",
+        note: message)
+      interruptionEvent = event
+      Task { try? await store.appendEvent(event) }
     }
     errorMessage = message
   }
+
+  private func receiveAnalysis(
+    _ events: [ExperimentalActivityDetector.Event],
+    snapshot: ExperimentalActivityDetector.Snapshot, dropped: Int
+  ) async {
+    guard let metadata, pilotEnabled, sessionRegistered else { return }
+    experimentalReps = snapshot.estimatedReps
+    activityState =
+      switch snapshot.state {
+      case .resting: "Waiting for movement"
+      case .possibleActivity: "Possible activity"
+      case .active: "Repetitive motion"
+      case .possibleEnd: "Waiting for set end"
+      case .awaitingReview: "Possible set"
+      }
+    if dropped > analysisDropped {
+      analysisDropped = dropped
+      try? await append(
+        kind: .note, origin: "analysisBackpressure", timestamp: snapshot.lastSampleTimestamp,
+        note:
+          "\(dropped) analysis samples skipped. Raw capture continues; automatic count continuity invalidated."
+      )
+      guard self.metadata?.id == metadata.id, !continuousCaptureStopped else { return }
+      if automaticReview && !labelsLockedForSaveRetry {
+        pendingProposal = nil
+        phase = setStartTimestamp == nil ? .rest : .recording
+      }
+    }
+    for event in events {
+      guard self.metadata?.id == metadata.id, !continuousCaptureStopped else { break }
+      switch event {
+      case .proposed(let candidate):
+        var proposal = ExperimentalProposal(
+          id: candidate.id, startTimestamp: candidate.startTimestamp,
+          endTimestamp: candidate.endTimestamp, estimatedReps: candidate.estimatedReps,
+          methodVersion: ExperimentalActivityDetector.version,
+          evidence: candidate.evidence.rawValue + "; "
+            + candidate.limitations.joined(separator: " "),
+          lowMotion: candidate.evidence == .lowMotionPeriodicity)
+        if candidate.proposedAtTimestamp - (lastConfirmedAt ?? -.infinity) >= 600 {
+          lastConfirmedExercise = nil
+          lastConfirmedAt = nil
+        }
+        if let activeSetExercise {
+          proposal.candidateExerciseIDs = [activeSetExercise.id]
+          proposal.candidateProvenance = .manualContext
+        } else if let lastConfirmedExercise {
+          proposal.candidateExerciseIDs = [lastConfirmedExercise.id]
+          proposal.candidateProvenance = .confirmedContext
+        } else {
+          proposal.candidateProvenance = .unknown
+        }
+        do {
+          try await append(
+            kind: .proposalCreated, origin: "independentMotionDetector",
+            timestamp: candidate.proposedAtTimestamp, proposal: proposal,
+            note:
+              "Estimated motion boundaries and count, not human labels. Candidate exercise names, if any, come only from disclosed context."
+          )
+        } catch {
+          guard self.metadata?.id == metadata.id, !continuousCaptureStopped else { continue }
+          errorMessage =
+            "A proposal could not be journalled. Raw capture continues. \(error.localizedDescription)"
+          continue
+        }
+        guard self.metadata?.id == metadata.id, !continuousCaptureStopped else { continue }
+        if ProposalReviewPolicy.overlapsSavedLabel(
+          startTimestamp: candidate.startTimestamp, endTimestamp: candidate.endTimestamp,
+          annotations: annotations)
+        {
+          try? await append(
+            kind: .proposalCancelled, origin: "policyCoveredByHumanLabel",
+            timestamp: candidate.proposedAtTimestamp, relatedProposalID: candidate.id,
+            note:
+              "Independent candidate overlaps an already-saved human set interval and was not presented again. Original proposal remains evidence; this is not a human rejection or a negative label."
+          )
+          analysis.resolve(
+            recordingID: metadata.id, proposalID: candidate.id, stillExercising: false)
+          continue
+        }
+        let recentLegContext =
+          lastConfirmedExercise?.id.hasPrefix("seated_leg_") == true
+          && candidate.proposedAtTimestamp - (lastConfirmedAt ?? -.infinity) < 600
+        if candidate.evidence == .lowMotionPeriodicity && setStartTimestamp == nil
+          && !recentLegContext
+        {
+          try? await append(
+            kind: .proposalCancelled, origin: "policySuppressedInsufficientContext",
+            timestamp: candidate.proposedAtTimestamp, relatedProposalID: candidate.id,
+            note:
+              "Low-motion candidate was not presented. No manual set or recent confirmed leg context. This is not a human rejection or a negative label."
+          )
+          analysis.resolve(
+            recordingID: metadata.id, proposalID: candidate.id, stillExercising: false)
+          continue
+        }
+        if let manualStart = setStartTimestamp, candidate.endTimestamp <= manualStart {
+          try? await append(
+            kind: .proposalCancelled, origin: "policyPredatesManualMarker",
+            timestamp: candidate.proposedAtTimestamp, relatedProposalID: candidate.id,
+            note:
+              "Old candidate ended before the current manual start marker. Do not attach it to the new set."
+          )
+          analysis.resolve(
+            recordingID: metadata.id, proposalID: candidate.id, stillExercising: false)
+          continue
+        }
+        guard phase == .rest || phase == .recording else {
+          try? await append(
+            kind: .proposalCancelled, origin: "policySuppressedDuringReview",
+            timestamp: candidate.proposedAtTimestamp, relatedProposalID: candidate.id,
+            note:
+              "Candidate was not presented while another label was being reviewed. Raw evidence remains; no human negative label."
+          )
+          analysis.resolve(
+            recordingID: metadata.id, proposalID: candidate.id, stillExercising: false)
+          continue
+        }
+        pendingProposal = proposal
+        automaticReview = true
+        annotationID = UUID()
+        setEndTimestamp = candidate.endTimestamp
+        actualReps = 0
+        if selectedExercise == nil, let id = proposal.candidateExerciseIDs.first {
+          selectedExercise = ExerciseLibrary.find(id: id)
+        }
+        phase = .review
+        WKInterfaceDevice.current().play(.notification)
+      case .cancelled(let id, let time), .superseded(let id, let time):
+        try? await append(
+          kind: .proposalCancelled, origin: "detectorProposalCancelled", timestamp: time,
+          relatedProposalID: id,
+          note:
+            "Superseded by resumed/new motion or walking context. Original proposal remains in journal. This is not a human rejection or negative label."
+        )
+        guard self.metadata?.id == metadata.id, !continuousCaptureStopped else { continue }
+        if pendingProposal?.id == id, automaticReview, !labelsLockedForSaveRetry, actualReps == 0 {
+          pendingProposal = nil
+          setEndTimestamp = nil
+          phase = setStartTimestamp == nil ? .rest : .recording
+        }
+      case .sampleGap(let time):
+        try? await append(
+          kind: .note, origin: "sensorGap", timestamp: time,
+          note:
+            "Sensor gap invalidated automatic episode continuity. No repetitions are inferred across missing samples."
+        )
+        guard self.metadata?.id == metadata.id, !continuousCaptureStopped else { continue }
+        if automaticReview && !labelsLockedForSaveRetry {
+          pendingProposal = nil
+          phase = setStartTimestamp == nil ? .rest : .recording
+        }
+      case .walkingContextChanged(let isWalking, let time):
+        try? await append(
+          kind: .note, origin: "systemWalkingVeto", timestamp: time,
+          note: isWalking
+            ? "High-confidence system walking/running suppresses automatic set proposals. Manual labels and raw capture continue."
+            : "System walking veto cleared. This does not prove exercise.")
+      case .stateChanged: break
+      }
+    }
+  }
+  private func wallDate(for monotonic: TimeInterval) -> Date {
+    guard let metadata, let anchor = metadata.sessionInfo?.startedMonotonicTimestamp else {
+      return Date()
+    }
+    return metadata.startedAt.addingTimeInterval(max(0, monotonic - anchor))
+  }
+
+  func handleWorkoutRecovery() async { await workout.recoverAfterCrash() }
 
   private static func participantID() -> String {
     let key = "liftr.participantID"
@@ -391,5 +857,15 @@ final class RecordingController: ObservableObject {
     let id = UUID().uuidString
     UserDefaults.standard.set(id, forKey: key)
     return id
+  }
+  private enum LabelError: LocalizedError {
+    case noSamples, syntheticPersistenceFailure
+    var errorDescription: String? {
+      switch self {
+      case .noSamples:
+        "No distinct sensor interval is available for this label. Raw motion stays retained."
+      case .syntheticPersistenceFailure: "Synthetic UI-test label persistence failure."
+      }
+    }
   }
 }

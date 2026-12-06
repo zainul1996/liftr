@@ -2,181 +2,88 @@
 
 Lift more. Log less.
 
-LIFTR is a private, offline-first Apple Watch strength-training project with a native iPhone companion. Run 1 collects labelled wrist-motion recordings. Later runs will use real Apple Watch data to evaluate exercise recognition, repetition counting and set detection.
+LIFTR is an offline Apple Watch workout recorder with an iPhone companion. **Version 0.2 is an experimental session pilot:** start one session, keep recording through sets and rest, review possible sets after movement stops, and export the whole session as one ZIP.
 
-This build does not predict exercises or count repetitions automatically. Enter the repetitions you actually completed. There is no backend, login, subscription or cloud inference.
+Experimental prompts and repetition estimates can be wrong. They are saved separately from your labels. The app does not contain a validated exercise classifier, detect weights, or measure absolute wrist height. Manual set markers, unknown repetition counts and **Other** remain available.
 
-## Current implementation
+See the [session pilot handoff](docs/session-pilot-handoff.md), [device setup](docs/device-testing.md), [collection guide](docs/data-collection.md), [data schema](docs/data-schema.md), and [privacy notes](docs/privacy.md). The [original Run 1 report](docs/run1-handoff.md) describes the earlier recording build.
 
-- SwiftUI Watch recording, exercise selection, machine variant, actual reps and weight entry.
-- HealthKit strength-training workout lifecycle and Core Motion capture targeting 50 Hz.
-- Raw acceleration, angular velocity, gravity, attitude quaternion and monotonic timestamps.
-- Disk-streamed raw recording files, SQLite metadata/reviews/transfer state, and interruption recovery.
-- Queued WatchConnectivity file transfer, UUID deduplication, explicit iPhone acknowledgement and retry.
-- iPhone recording list, detail, motion waveform, sampling diagnostics, correction history and JSON sharing.
-- Shared Codable schema, Python validation, automated tests and separate simulator build scripts.
+## Install on your phone and Watch
 
-See the [Run 1 handoff](docs/run1-handoff.md), [architecture](docs/architecture.md), [data schema](docs/data-schema.md), [collection guide](docs/data-collection.md) and [device test procedure](docs/device-testing.md).
-
-## Exercise library
-
-| Stable ID | Display name |
-| --- | --- |
-| `machine_chest_press` | Machine Chest Press |
-| `machine_shoulder_press` | Machine Shoulder Press |
-| `cable_fly_high_low` | High-to-Low Chest Fly |
-| `cable_fly_mid` | Mid-Height Chest Fly |
-| `cable_fly_low_high` | Low-to-High Chest Fly |
-| `dumbbell_bicep_curl` | Dumbbell Bicep Curl |
-| `machine_triceps_extension` | Machine Triceps Extension |
-| `seated_leg_extension` | Seated Leg Extension |
-| `seated_leg_curl` | Seated Leg Curl |
-
-The leg machine names are provisional. Display names and equipment variants may change while stable IDs preserve existing recordings. Every exercise is currently manual. Automatic and assisted capability labels require measured held-out results.
-
-## Development prerequisites
-
-Use a Mac with full Xcode and compatible iOS/watchOS SDKs. The project targets iOS 17 and watchOS 10 or later, uses Swift 6, and was initially compiled using Xcode 26.4.1. CI tests and simulator builds use Xcode 26.2 on macOS 15; native UI checks use Xcode 26.4.1 on macOS 26 to match the validated local runner. XcodeGen 2.44 or later regenerates the checked-in project. Python 3.13 runs the standard-library validator without third-party packages.
-
-Install Xcode from Apple, open it once and install the SDK components you need. If Homebrew is available, install the project generator:
-
-```sh
-brew install xcodegen python@3.13 gh
-```
-
-The scripts use `/Applications/Xcode.app/Contents/Developer` by default. Set `DEVELOPER_DIR` explicitly if Xcode is installed elsewhere. They do not change the Mac's global developer-directory setting.
-
-## Personal GitHub setup
-
-The repository is [zainul1996/liftr](https://github.com/zainul1996/liftr), private and owned by a personal account. On the development Mac, authenticate GitHub CLI to that personal account with `gh auth login` before the commands below. Alternatively, use GitHub Desktop's Clone Repository action. Never put a token in a clone URL or source file.
+You need Git, full Xcode, your own Apple Account in Xcode, and your paired iPhone/Watch. **You do not need GitHub login, Python, Homebrew or XcodeGen just to open the checked-in project and install it.**
 
 ```sh
 mkdir -p ~/Documents/personal
 cd ~/Documents/personal
-gh repo clone zainul1996/liftr
+git clone https://github.com/zainul1996/liftr.git
 cd liftr
+open LIFTR.xcodeproj
 ```
 
-If testing an unmerged development checkpoint, select the branch named in its handoff before building. `main` can remain at the stable baseline while an integration pull request is under review.
+Open `LIFTR.xcodeproj`, rather than `Package.swift`. If the editor starts with `import PackageDescription`, you are viewing the Swift package; open the Xcode project above to see the iPhone and Watch app targets.
 
-## Family MacBook setup
+In Xcode, add your Apple Account under **Settings → Apple Accounts (called Accounts in older Xcode versions)**. Select the blue project entry in the left navigator. Under **Signing & Capabilities**, choose your own team for both `LIFTR` and `LIFTRWatch`. Select scheme `LIFTR`, your physical iPhone, and Run. Then select scheme `LIFTRWatch`, your paired Watch, and Run if it did not install automatically. Follow the trust and Developer Mode prompts. See [the full setup steps](docs/device-testing.md) if a device is unavailable.
 
-Create a separate macOS user account for this project. Install Xcode there and add the project owner's Apple Account in Xcode Settings, Accounts. Do not change another family member's iCloud account.
+A separate macOS user account is optional. You can use an existing account on a family Mac and add your Apple Account only inside Xcode; leave the family member's iCloud account alone.
 
-Use an iPhone paired to the intended Apple Watch. Connect the iPhone to the Mac and follow Apple's device trust and Developer Mode prompts. Keep both devices unlocked during initial setup. A signing team must support the capabilities in this project. Simulator compilation does not validate HealthKit provisioning on a Personal Team. TestFlight and App Store distribution require the appropriate Apple Developer membership and separate release authorization.
+**Before the gym:** open both apps and complete the short record → label → end → transfer → ZIP export test in the [preflight](docs/device-testing.md#before-every-gym-visit). Free Personal Team provisioning expires after seven days, so check the installed apps before leaving home. [Apple documents these limits](https://developer.apple.com/help/account/basics/about-your-developer-account/).
 
-## Build the apps
-
-The repository includes `LIFTR.xcodeproj`. Open it directly in Xcode. Regenerate after adding or renaming app source files:
+## Updating an existing clone
 
 ```sh
+cd ~/Documents/personal/liftr
+git status
+git pull --ff-only
+open LIFTR.xcodeproj
+```
+
+If Git reports local changes, preserve them first. Xcode may have saved your team or bundle identifiers in the project. Inspect `git diff`, then keep a private patch or use `git stash push -u -m "Local LIFTR signing settings"` before pulling. Reapply only your signing settings afterward, resolving conflicts carefully. Do not use `git reset --hard`, delete app data, or uninstall the only copy of a recording. Signing settings are local; do not push them.
+
+## What the pilot stores
+
+- One immutable raw motion file per continuous recording, targeting 50 Hz Core Motion updates.
+- User acceleration and gravity in g, angular velocity in rad/s, quaternion attitude, and monotonic seconds since boot.
+- Session UUID/title, wall-clock dates, timezone, wrist/device/OS, sensor settings and taxonomy snapshot.
+- Original manual taps, estimated boundaries, human labels, proposal lifecycle and later corrections as independent events.
+- Optional reps and weights; accepting an estimate is distinguishable from entering a counted total.
+- SQLite metadata and review state, plus durable journals and deletion markers for recovery.
+- WatchConnectivity raw/journal delivery with content-hash conflict checks, retries and acknowledgement only after both match.
+
+The iPhone groups recordings into sessions. It supports rename, per-set review, local deletion and a self-contained ZIP with originals, events, effective labels, diagnostics, manifest and SHA-256 checksums. A partially delivered schema 2 session says **Waiting for session details** and cannot be edited or exported as complete.
+
+All labels are manual or user-confirmed. The exercise library includes the original chest/shoulder presses, three cable fly directions, dumbbell curl, supported triceps extension, leg extension and seated leg curl, plus manual machine lateral raise, pec fly, rear delt, seated row, pulldown and Other. These library entries do not establish automatic recognition support.
+
+## Development and validation
+
+The checked-in project targets iOS 17 and watchOS 10, using Swift 6. Local pilot builds use the Xcode version recorded in the handoff; CI independently compiles with Xcode 26.2 and runs native UI checks with its pinned matching runtime. Device deployment additionally depends on Xcode supporting the actual device OS. Consult [Apple's Xcode compatibility table](https://developer.apple.com/xcode/system-requirements/) if Xcode reports an unsupported device; a newer local build does not by itself require everyone to install the same Xcode version.
+
+For project regeneration and Python validation, install XcodeGen 2.44+ and Python 3.13. Optional Homebrew setup:
+
+```sh
+brew install xcodegen python@3.13
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 ./scripts/bootstrap.sh
-```
-
-Bootstrap checks Xcode, generates the project and creates `.venv`. It does not sign in, install the app or alter signing credentials.
-
-For simulator compilation from Terminal:
-
-```sh
+./scripts/test.sh
 ./scripts/build-ios.sh
 ./scripts/build-watch.sh
 ```
 
-These are unsigned builds. The iPhone target embeds its Watch companion. The separate Watch build checks the Watch target directly. They do not start a recording or prove that physical sensors and transfers work.
+The scripts use an explicit Xcode path and do not change the Mac's global developer-directory selection or signing credentials. Regeneration reads `project.yml` and can reset generated local signing settings.
 
-For physical installation:
-
-1. Open `LIFTR.xcodeproj` and select the LIFTR iPhone target.
-2. In Signing & Capabilities choose the project owner's team. Keep automatic signing enabled.
-3. Choose the connected iPhone, build and run.
-4. Select the LIFTRWatch target, choose the paired Apple Watch, then build and run.
-5. If the generic bundle ID is unavailable, use your own unique iPhone identifier and a Watch identifier with the same prefix. Update `WKCompanionAppBundleIdentifier` to match the iPhone identifier. Apply durable changes in `project.yml`, then regenerate.
-6. Grant the requested workout and motion permissions when recording starts.
-7. Perform the short device smoke test in [device-testing.md](docs/device-testing.md) before collecting gym data.
-
-Do not commit your team settings, provisioning profiles or certificates. An entitlement or provisioning error must be resolved with the selected signing team before device validation.
-
-## Collect a set
-
-On Watch, choose the exercise and optional machine variant before recording. Tap Start Workout for the first set. Complete the movement, then tap End Set. Enter actual repetitions and weight in kilograms, then Save Set.
-
-The app returns to rest and keeps the same exercise for the next set. Change exercise when you change machines. End Workout when finished. A disconnected iPhone does not prevent local recording. Saved recordings stay on Watch until transfer can complete. Retry iPhone transfer from the Watch recordings list if needed.
-
-Use the actual rep count, not the number of visible signal peaks. Keep a consistent pseudonymous participant identity. The Watch generates a local participant UUID, a session UUID and stable recording UUIDs. Wrist, hardware identifier, OS version, units and sensor settings accompany each recording.
-
-Record across several gym sessions, weights and speeds. The initial upper-body goal is 20 to 30 sets per exercise. Leg tracking is an experiment, with 15 sets per machine and negative examples. Do not turn these targets into an unsafe training schedule. Collect gradually during normal workouts.
-
-To include rest, walking and machine adjustments, enable Record rest too before starting a workout. The watch keeps one continuous stream while you mark and label each set. Save each set label during rest, then choose the next exercise or start the next set. End Workout finalizes and transfers the continuous file. Keep unfinished recordings until you have confirmed their export. Continuous capture consumes more storage and still needs physical battery testing.
-
-Interrupted recordings are retained as drafts. Recover them from the Watch home screen. Recovery labels them interrupted and leaves actual reps unknown. Inspect them on iPhone before including them in a dataset.
-
-## Review, correct and export
-
-Open LIFTR on the paired iPhone. Background delivery may take time. The recordings tab shows local copies. Open a recording to inspect its label, raw acceleration waveform, sample count, observed sampling rate and gaps.
-
-Corrections use a separate review history. The original stored recording stays intact. A reviewed export includes the effective metadata and annotations, original metadata/annotations, and correction history. The samples remain raw. The export button uses the system share sheet. Choose Save to Files or another destination you trust. Export one recording from its detail screen or all recordings from the list.
-
-Delete Watch copy in the Watch recordings list removes that saved source file after confirmation and cancels any still-queued transfer where possible. Unsent recordings may be permanently lost. Deleting from iPhone removes that device's copy. Files on the other device, system backups and previously exported files are separate. Do not assume deletion propagates to them.
-
-## Validate exported data
-
-No Python dependencies are needed for Run 1 validation. The optional environment remains isolated from the system Python:
+Validate an exported session locally:
 
 ```sh
-python3.13 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r ml/requirements-validation.txt
-python ml/validation/validate_recording.py /path/to/exported-file.liftr.json --json
-python ml/validation/validate_recording.py /path/to/exported-directory --json
+python3.13 ml/validation/validate_recording.py /path/to/session.liftr.zip --json
 ```
 
-The validator rejects incompatible versions, missing labels for completed sets, nonfinite channels, reversed/duplicate timestamps, invalid quaternions and misaligned annotations. It reports actual sampling rates and gaps rather than assuming perfectly regular samples. Review warnings before training. Interrupted data and unrevised labels are not silently considered clean ground truth.
+The validator checks ZIP paths, CRC, member sizes and hashes, raw schema, sample quality, identities and event/label provenance. It streams motion samples rather than loading a full session's sensor objects. Python uses only its standard library.
 
-## Tests and CI
+Run simulator UI tests with `./scripts/test-ui.sh ios` or `./scripts/test-ui.sh watch`. Their explicit DEBUG/simulator fixtures are synthetic and use isolated storage. Generic device Release builds can check production compilation without signing; they do not validate hardware behavior.
 
-```sh
-./scripts/test.sh
-```
+## Privacy and limits
 
-The script runs portable Swift tests, Python schema tests, then encodes a clearly synthetic Swift recording and validates it with Python. The synthetic fixture stays in ignored `.build` storage and is never training evidence.
+There is no LIFTR backend, login, cloud inference or production training in this build. Raw capture starts only when you start a session. An optional local activity signal can suppress prompts while walking; unavailable activity permission does not prevent manual collection. No heart-rate or location stream is required by the pilot.
 
-Check formatting with Xcode's bundled formatter:
+The source repository is public. Raw recordings, ZIP exports, journals, photos, health data, private templates, signing files and credentials belong outside Git. Sharing an export uses the destination you choose in the system share sheet.
 
-```sh
-xcrun swift-format lint --strict --recursive packages apps tests/swift
-```
-
-GitHub Actions runs tests, schema compatibility, formatting and independent iPhone/Watch simulator builds. Workflows have read-only repository permission and no signing/release secrets. CI never trains a production model or publishes an application. Check the specific commit's results before claiming it passes.
-
-## Models and future runs
-
-Run 2 will validate the owner's real Apple Watch recordings, split by held-out session, compare a feature baseline and lightweight CNN, evaluate hierarchical fly recognition, implement confidence handling, count repetitions and integrate a measured Core ML model. Those commands and models do not exist in Run 1.
-
-Run 3 will use new real-world feedback to improve accuracy, battery, interruption recovery, history and progress analytics, then prepare an approved beta. Do not interpret successful recording tests as a recognition benchmark.
-
-## Troubleshooting
-
-- If `xcodebuild` says only CommandLineTools is active, use the scripts or set `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` for the command.
-- If Xcode reports a missing simulator platform, install the matching platform in Xcode Settings, Components.
-- If no samples arrive, test on a physical Watch, confirm permissions and check the sensor-unavailable message. A simulator cannot validate real wrist motion.
-- If a set cannot save, enter actual reps and confirm samples were captured. Storage failures keep the local data for retry or draft recovery.
-- If files do not arrive, keep both apps installed on paired physical devices. Open each app, wait for background delivery and use Retry iPhone transfer. Delivery and durable iPhone import acknowledgement are separate states.
-- If schema validation fails, preserve the original export. Correct labels through the app or report the non-sensitive validation error. Never modify raw sample timestamps to make tests pass.
-- If signing fails, check the selected team, unique bundle IDs and HealthKit capability. No signing material belongs in Git.
-
-## Privacy and release status
-
-See [privacy.md](docs/privacy.md). Intentional raw motion and workout labels remain local by default. Sharing is user initiated. Raw recordings, private datasets, credentials, certificates, provisioning profiles and build outputs are ignored by Git.
-
-No TestFlight or App Store release workflow exists yet. No paid membership, signing credentials or production service is configured by this repository. Physical sampling, background reliability, paired-device transfer, storage interruption behaviour and battery use need the documented device checks. Report those results separately from code, compilation, unit tests and simulator launches.
-
-## Native simulator UI checks
-
-Use a dedicated simulator; the tests reset only their isolated synthetic test storage.
-
-```sh
-./scripts/test-ui.sh ios
-./scripts/test-ui.sh watch
-```
-
-Add a dedicated simulator UUID as the second argument to target it; otherwise the script selects an available matching simulator. The scripts run native XCUITest and save `.xcresult` bundles under `.build/ui/results`. They do not establish real motion, HealthKit permission or WatchConnectivity delivery performance. The existing-archive upgrade case is a separate QA procedure described in the architecture document.
+The experimental engine still needs new-workout evaluation. Simulator checks cannot validate real background capture, haptics, paired delivery, sensor quality or battery use. Keep confirmed manual labels and inspect exports; a plausible estimate is not measured accuracy.
